@@ -3,8 +3,10 @@
 Code for a STAT 5200 final project: does a late surname initial push economists away from
 alphabetical author order, and does this differ by gender?
 
-The sample is economics faculty at the top-10 US economics departments ("seeds"), found in
-Scopus, and all of their journal articles.
+The sample is economics faculty at 13 US economics departments ("seeds"), found in Scopus,
+and all of their journal articles. The departments are those in the top 10 of either
+Einav & Yariv's (2006) ranking or the RePEc/IDEAS ranking of US economics departments
+(December 2026); each seed is flagged with the list(s) their department is on.
 
 ## Data
 
@@ -25,10 +27,13 @@ https://doi.org/10.7910/DVN/MSEGSJ), cloned from WIPO's repository into `../../d
 | 2 | `infer_gender_scopus.py` | Infers gender from first names (gender-guesser and WGND) |
 | 3 | `author_controls.R` | Builds the one-row-per-seed file: career history, filtered-seed flag, PhD year and tenure proxies, surname origin |
 | 4 | `name_origin_rater_prompt.md` | Fixed instructions for the three surname-origin raters (Claude Opus, Sonnet, Haiku), who rate the names `author_controls.R` writes out |
+| 5 | `descriptives.R` | Descriptive tables and figures for the final data (no collaboration patterns) |
 
 Step 3 writes the list of names to rate (`../../data/name_origin/<tag>/names_<tag>.csv`) and
 reads the three raters' files from the same folder to take the majority vote. It prints a
 warning if any filtered seed has no rating, which happens when the filtered-seed criteria
 change: the new names then need rating, following the prompt, before rerunning step 3.
 
-Requirements: R with `data.table`; Python with `pandas` and `gender-guesser`.
+Requirements: R with `data.table`, `stringi` and `ggplot2`; Python with `pandas` and
+`gender-guesser`. Figures use the Latin Modern Roman font (`helpers/plot_settings.R`) and
+the Mac Quartz graphics device, so they need macOS with Latin Modern installed.

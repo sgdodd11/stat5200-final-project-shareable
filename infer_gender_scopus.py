@@ -24,7 +24,7 @@ import gender_guesser.detector as gd
 # Work from this script's folder, so the relative paths below work from anywhere
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
-# Which sample: top10 (top-10 departments), top5 (earlier top-5 pull), or penn (Penn pilot)
+# Which sample: top10 (the 13 departments in the E&Y or RePEc top 10), top5 (earlier top-5 pull), or penn (Penn pilot)
 tag = "top10"
 
 

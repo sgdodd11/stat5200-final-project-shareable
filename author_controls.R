@@ -20,8 +20,15 @@ rm(list = ls())
 
 library(data.table)
 
-# Which sample: top10 (top-10 departments), top5 (earlier top-5 pull), or penn (Penn pilot)
+# Which sample: top10 (the 13 departments in the E&Y or RePEc top 10), top5 (earlier top-5 pull), or penn (Penn pilot)
 tag <- "top10"
+
+# Departments in the sample: the union of two top-10 lists (13 departments).
+# E&Y top 10: ey_rank <= 10 in department_affiliations.csv (Einav & Yariv's ranking).
+# RePEc top 10: RePEc/IDEAS ranking of US economics departments, accessed December 2026.
+ey_max_rank <- 10
+repec_top10 <- c("Harvard", "MIT", "Berkeley", "UChicago", "Stanford", "Princeton", "Yale",
+	"NYU", "Columbia", "Brown")
 
 # A first spell this short (in years), followed by a move, is treated as grad school
 grad_spell_max <- 3
@@ -29,7 +36,6 @@ grad_spell_max <- 3
 
 # Filtered-seed flag (approximate department faculty): thresholds
 faculty_max_business_share <- 0.5   # at most half of papers list a business school
-faculty_active_since <- 2022        # published in 2022 or later
 faculty_min_articles <- 3           # at least 3 journal articles
 faculty_started_by <- 2021          # first article in 2021 or earlier
 
@@ -248,6 +254,11 @@ controls <- merge(controls, business, by = "scopus_author_id", all.x = TRUE)
 home <- author_file[, .(scopus_author_id, university, current_is_query_university)]
 home[, university := sub(";.*", "", university)]
 
+# Which top-10 list(s) the home university is on
+ey_universities <- unique(depts[as.integer(ey_rank) <= ey_max_rank, university])
+home[, ey_top10 := university %in% ey_universities]
+home[, repec_top10 := university %in% repec_top10]
+
 # University's main Scopus name, to match the institution names above
 home <- merge(home, main_names, by = "university", all.x = TRUE)
 setnames(home, "main_name", "home_university")
@@ -256,7 +267,7 @@ setnames(home, "main_name", "home_university")
 home[, current_at_home := FALSE]
 home[current_is_query_university == "True", current_at_home := TRUE]
 
-controls <- merge(controls, home[, .(scopus_author_id, home_university, current_at_home)],
+controls <- merge(controls, home[, .(scopus_author_id, home_university, ey_top10, repec_top10, current_at_home)],
 	by = "scopus_author_id", all.x = TRUE)
 controls[is.na(current_at_home), current_at_home := FALSE]
 
@@ -330,8 +341,11 @@ controls[current_at_home == FALSE, filtered_seed := FALSE]
 # IF TIME: robustness, drop this criterion (all economists at these universities)
 controls[business_share > faculty_max_business_share, filtered_seed := FALSE]
 
-# Still publishing
-controls[last_pub_year < faculty_active_since, filtered_seed := FALSE]
+# No "still publishing" rule (e.g. published in 2022 or later): it would drop current faculty
+# who publish rarely, selecting on productivity. The cost: Scopus's current affiliation is
+# the one on a person's latest paper, so someone who left research years ago can still look
+# current here.
+# IF TIME: robustness, add the rule back (e.g. published in 2018 or later)
 
 # Enough journal articles
 controls[n_articles < faculty_min_articles, filtered_seed := FALSE]
@@ -522,7 +536,7 @@ cat("Rater files:", length(rater_files), "| filtered seeds without an origin rat
 
 controls <- controls[, .(scopus_author_id, surname, given_name,
 	gender, gender_guesser, gender_wgnd,
-	home_university, current_at_home, filtered_seed,
+	home_university, ey_top10, repec_top10, current_at_home, filtered_seed,
 	n_articles, first_pub_year, first_article_year, last_pub_year, business_share,
 	first_institution, next_institution, grad_spell,
 	first_job_institution, phd_year_inferred,

@@ -13,7 +13,7 @@ rm(list = ls())
 
 library(data.table)
 
-# Which sample: top10 (top-10 departments), top5 (earlier top-5 pull), or penn (Penn pilot)
+# Which sample: top10 (the 13 departments in the E&Y or RePEc top 10), top5 (earlier top-5 pull), or penn (Penn pilot)
 tag <- "top10"
 
 # Titles shorter than this (letters and numbers only) are never treated as copies:
