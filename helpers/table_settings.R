@@ -1,11 +1,13 @@
 ## Table helpers shared by every script that makes tables: building rows, formatting
-## numbers, and saving each table as CSV and as a LaTeX (booktabs) tabular.
+## numbers, saving each table as CSV and as a LaTeX (booktabs) tabular, and saving single
+## numbers as LaTeX commands for the text (\newcommand{\filteredAuthorCount}{770}).
 ## Load at the top of a script with: source("helpers/table_settings.R")
 ##
 ## A table is a data.table with one row per statistic:
 ##   panel = the panel the row belongs to (e.g. "Career")
 ##   label = the row's label (e.g. "Career age, mean")
-##   fmt   = how to print it: n (count), pct (share, printed as a percent), dec1, dec2, int
+##   fmt   = how to print it: n (count), pct (share, printed as a percent), dec1, dec2, int,
+##           text (printed as is)
 ##   then one column per group (e.g. Women, Men, Not coded, All)
 
 library(data.table)
@@ -15,12 +17,13 @@ library(data.table)
 # Building rows
 #####################################################
 
-# One table row from a statistic computed by group (a data.table with columns
-# gender_group and value). A group with no value gets NA.
+# One table row from a statistic computed by group (a data.table with two columns: the
+# group, e.g. gender_group or cohort_decade, and value). A group with no value gets NA.
 make_row <- function(stat, groups, panel, label, fmt) {
+	group_col <- setdiff(names(stat), "value")
 	row <- data.table(panel = panel, label = label, fmt = fmt)
 	for (g in groups) {
-		value <- stat[gender_group == g, value]
+		value <- stat[get(group_col) == g, value]
 		if (length(value) == 0) {
 			value <- NA_real_
 		}
@@ -54,6 +57,9 @@ format_number <- function(x, fmt) {
 	if (fmt == "int") {
 		return(sprintf("%.0f", x))
 	}
+	if (fmt == "text") {
+		return(as.character(x))
+	}
 	stop(paste("Unknown fmt:", fmt))
 }
 
@@ -81,7 +87,8 @@ escape_latex <- function(text) {
 }
 
 # Writes the table as a LaTeX tabular (needs \usepackage{booktabs}): panel names as
-# italic headers, rows indented under them
+# italic headers, rows indented under them. Columns named "Top | Sub" (e.g.
+# "1990-1999 | Women") get a two-level header: "Top" spans its subcolumns.
 write_latex_table <- function(table, file_path) {
 	printed <- format_table(table)
 	value_cols <- setdiff(names(printed), c("panel", "label"))
@@ -89,7 +96,23 @@ write_latex_table <- function(table, file_path) {
 
 	lines <- paste0("\\begin{tabular}{l", strrep("r", length(value_cols)), "}")
 	lines <- c(lines, "\\toprule")
-	lines <- c(lines, paste0(" & ", paste(value_cols, collapse = " & "), " \\\\"))
+
+	if (all(grepl(" | ", value_cols, fixed = TRUE))) {
+		# Two-level header: top names spanning runs of subcolumns, a rule under each, then
+		# the subcolumn names
+		tops <- sub(" | .*", "", value_cols)
+		subs <- sub(".* | ", "", value_cols)
+		runs <- rle(tops)
+		run_ends <- cumsum(runs$lengths)
+		run_starts <- run_ends - runs$lengths + 1
+		top_cells <- paste0("\\multicolumn{", runs$lengths, "}{c}{", escape_latex(runs$values), "}")
+		lines <- c(lines, paste0(" & ", paste(top_cells, collapse = " & "), " \\\\"))
+		rules <- paste0("\\cmidrule(lr){", run_starts + 1, "-", run_ends + 1, "}")
+		lines <- c(lines, paste(rules, collapse = " "))
+		lines <- c(lines, paste0(" & ", paste(escape_latex(subs), collapse = " & "), " \\\\"))
+	} else {
+		lines <- c(lines, paste0(" & ", paste(value_cols, collapse = " & "), " \\\\"))
+	}
 	lines <- c(lines, "\\midrule")
 
 	for (p in unique(printed$panel)) {
@@ -114,5 +137,39 @@ save_table <- function(table, file_name, out_dir, overleaf_dir) {
 	write_latex_table(table, paste0(out_dir, file_name, ".tex"))
 	if (dir.exists(overleaf_dir)) {
 		write_latex_table(table, paste0(overleaf_dir, file_name, ".tex"))
+	}
+}
+
+
+#####################################################
+# Numbers for the text, as LaTeX commands
+#####################################################
+
+# Adds one number to the list. LaTeX command names can only contain letters, so
+# "topFivePct" works but "top5Pct" doesn't. Shares are printed as percents without the
+# percent sign: write \topFivePct\% in the text.
+add_number <- function(numbers, name, value, fmt) {
+	if (!grepl("^[A-Za-z]+$", name)) {
+		stop(paste("LaTeX command names can only contain letters:", name))
+	}
+	if (name %in% numbers$name) {
+		stop(paste("Number already defined:", name))
+	}
+	row <- data.table(name = name, value = format_number(value, fmt))
+	numbers <- rbind(numbers, row)
+	return(numbers)
+}
+
+# Writes the list as \newcommand lines, to the output folder and to the Overleaf folder if
+# it exists. In the document: \input{desc_numbers.tex} once, then \filteredAuthorCount.
+# Each command ends in \xspace, which adds a space after the number when a word follows but
+# not before punctuation ("770 economists", "770."). Needs \usepackage{xspace} in the
+# preamble, and \xspaceaddexceptions{\%} so "21.7\%" has no space before the percent sign.
+save_numbers <- function(numbers, file_name, out_dir, overleaf_dir) {
+	lines <- paste0("\\newcommand{\\", numbers$name, "}{", numbers$value, "\\xspace}")
+	lines <- c("% Written by the analysis code; do not edit by hand.", lines)
+	writeLines(lines, paste0(out_dir, file_name, ".tex"))
+	if (dir.exists(overleaf_dir)) {
+		writeLines(lines, paste0(overleaf_dir, file_name, ".tex"))
 	}
 }

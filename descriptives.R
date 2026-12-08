@@ -1,17 +1,25 @@
 ## ALL FILE PATHS IN SCRIPT ARE RELATIVE TO THIS SCRIPT'S FOLDER LOCATION
 ## Descriptive statistics for the final data product, before any analysis. Sample: seeds at
 ## the RePEc top-10 departments (the analysis sample; repec_top10 in author_controls.R).
-## Three tables, one per category, plus one figure:
+## Five tables, one per category, plus one figure:
 ##   Table 1. Faculty: sample, career, surname initial, surname origin
-##   Table 2. Papers: articles per seed, per career year, by cohort, and journals
+##   Table 2. Papers: articles per seed, per career year, and journals
 ##   Table 3. Sample construction and coverage: sample flow, paper cleaning, gender
 ##            coding, origin ratings, missing fields
-##   Figure.  Surname initials by gender
+##   Table 4. Faculty by cohort (decade of first article) and gender: career, articles,
+##            surname initial, surname origin
+##   Table 5. Surname initial by surname origin (mean position, by gender)
+##   Figure.  Surname initials by gender, with tests of whether they differ by gender
+##   Numbers for the text, as LaTeX commands (desc_numbers.tex)
 ## No collaboration patterns here (number of authors, alphabetical order, coauthors).
 ## Input:  ../../data/author_controls_<tag>.csv (from author_controls.R)
 ##         ../../data/coauthor_papers_<tag>_clean.csv, coauthor_authorships_<tag>_clean.csv
 ##           (from clean_papers.R)
-## Output: ../../output/descriptives/desc_table*_*.csv and .tex, desc_initials_by_gender.pdf
+##         ../../data/author_gender_<tag>.csv (from infer_gender_scopus.py)
+##         ../../data/name_origin/<tag>/origin_<rater>.csv (the three raters' surname origins)
+##         ../../data/coauthor_papers_<tag>.csv (raw Scopus papers, for the cleaning counts)
+## Output: ../../output/descriptives/desc_table*_*.csv and .tex, desc_initials_by_gender.pdf,
+##         desc_numbers.tex (numbers for the text, as LaTeX commands)
 
 rm(list = ls())
 
@@ -21,7 +29,7 @@ library(stringi)
 # Font (Latin Modern), colors, theme, and save_figure()
 source("helpers/plot_settings.R")
 
-# make_row(), format_table(), save_table()
+# make_row(), format_table(), save_table(), add_number(), save_numbers()
 source("helpers/table_settings.R")
 
 # Which sample: top10 (the 13 departments in the E&Y or RePEc top 10), top5 (earlier top-5 pull), or penn (Penn pilot)
@@ -37,17 +45,27 @@ faculty_min_articles <- 3
 faculty_started_by <- 2021
 faculty_first_article_from <- 1990
 
+# PhD-year and tenure settings, copied from author_controls.R (for the numbers in the text only)
+grad_spell_max <- 3
+snapshot_year <- 2026
+tenure_clock <- 8
+denial_min <- 5
+denial_max <- 8
+
 # Journals: the "top five", and how many of the most common journals to list
 top_five <- c("American Economic Review", "Econometrica", "Journal of Political Economy",
 	"Quarterly Journal of Economics", "Review of Economic Studies")
 n_top_journals <- 10
 
-# Columns of Tables 1 and 2
+# Columns of Tables 1, 2 and 5
 groups <- c("Women", "Men", "Not coded", "All")
+
+# Columns of Table 4: cohorts by decade of first article (each split into women and men)
+cohorts <- c("1990-1999", "2000-2009", "2010-2021", "All")
 
 # Output folders. Tables and figures also go to the Overleaf folder, if it exists.
 out_dir <- "../../output/descriptives/"
-overleaf_dir <- ""
+overleaf_dir <- "/Users/sgdodd/Library/CloudStorage/Dropbox-Penn/Stephanie Dodd/Apps/Overleaf/Stat 5200/final project/"
 
 
 #####################################################
@@ -67,6 +85,22 @@ papers <- fread(paste0("../../data/coauthor_papers_", tag, "_clean.csv"),
 	colClasses = c(eid = "character"), na.strings = c("", "NA"))
 auth <- fread(paste0("../../data/coauthor_authorships_", tag, "_clean.csv"),
 	colClasses = c(scopus_author_id = "character"), na.strings = c("", "NA"))
+
+# Data output from infer_gender_scopus.py: gender for every author in the data (seeds and
+# coauthors), from both sources, to compare them across everyone
+gender_all <- fread(paste0("../../data/author_gender_", tag, ".csv"),
+	colClasses = "character", na.strings = c("", "NA"),
+	select = c("scopus_author_id", "gender_guesser", "gender_wgnd"))
+
+# Surname-origin ratings from the three raters (name_origin_rater_prompt.md): one file each
+rater_names <- c("opus", "sonnet", "haiku")
+ratings <- data.table()
+for (r in rater_names) {
+	one_rater <- fread(paste0("../../data/name_origin/", tag, "/origin_", r, ".csv"),
+		colClasses = "character", na.strings = c("", "NA"))
+	one_rater[, rater := r]
+	ratings <- rbind(ratings, one_rater[, .(scopus_author_id, group, rater)])
+}
 
 # Data output from scopus_coauthors.py: raw papers, before cleaning
 papers_raw <- fread(paste0("../../data/coauthor_papers_", tag, ".csv"),
@@ -93,7 +127,7 @@ fs[, initial := substr(surname_ascii, 1, 1)]
 fs[, initial := toupper(initial)]
 fs[, initial_position := match(initial, LETTERS)]
 
-# Broader cohort, by decade of first article, for the per-career-year rates
+# Cohort, by decade of first article (Table 4)
 fs[, cohort_decade := "2010-2021"]
 fs[first_article_year < 2010, cohort_decade := "2000-2009"]
 fs[first_article_year < 2000, cohort_decade := "1990-1999"]
@@ -201,12 +235,7 @@ table_papers <- rbind(table_papers, make_row(stat, groups, "Articles per career 
 stat <- fs_both[, .(value = median(articles_per_year)), by = gender_group]
 table_papers <- rbind(table_papers, make_row(stat, groups, "Articles per career year", "Median", "dec2"))
 
-## Articles per career year by decade of first article (median)
-
-for (d in c("1990-1999", "2000-2009", "2010-2021")) {
-	stat <- fs_both[cohort_decade == d, .(value = median(articles_per_year)), by = gender_group]
-	table_papers <- rbind(table_papers, make_row(stat, groups, "Articles per career year by first article, median", d, "dec2"))
-}
+# Articles by cohort are in Table 4
 
 ## Journals
 
@@ -264,7 +293,8 @@ table_coverage <- rbind(table_coverage, data.table(panel = flow_panel, label = "
 remaining <- remaining[is.na(first_article_year) | first_article_year <= faculty_started_by]
 table_coverage <- rbind(table_coverage, data.table(panel = flow_panel, label = "First article in 2021 or earlier", fmt = "n", N = nrow(remaining)))
 
-# Recent cohorts only
+# Recent cohorts only. Keep who this step drops, to describe them in the text.
+cohort_dropped <- remaining[!is.na(first_article_year) & first_article_year < faculty_first_article_from]
 remaining <- remaining[is.na(first_article_year) | first_article_year >= faculty_first_article_from]
 table_coverage <- rbind(table_coverage, data.table(panel = flow_panel, label = "First article in 1990 or later (filtered seeds)", fmt = "n", N = nrow(remaining)))
 
@@ -322,6 +352,111 @@ save_table(table_coverage, "desc_table3_coverage", out_dir, overleaf_dir)
 
 
 #####################################################
+# Table 4. Faculty by cohort and gender
+#####################################################
+
+# Same as Table 1, but one pair of columns (women, men) per cohort (decade of first
+# article). People with no coded gender are left out. The sample is current faculty, so
+# differences across cohorts mix who entered with who stayed.
+
+## Women and men only, and everyone again as "All", for the total columns
+
+fs_coded <- fs[gender_group != "Not coded"]
+fs_coded_all <- copy(fs_coded)
+fs_coded_all[, cohort_decade := "All"]
+fs_cohort <- rbind(fs_coded, fs_coded_all)
+
+# Column of each person: cohort and gender, e.g. "1990-1999 | Women"
+fs_cohort[, cohort_gender := paste(cohort_decade, gender_group, sep = " | ")]
+
+# Columns in order: women then men, within each cohort
+cohort_columns <- c()
+for (d in cohorts) {
+	cohort_columns <- c(cohort_columns, paste(d, c("Women", "Men"), sep = " | "))
+}
+
+## Sample
+
+stat <- fs_cohort[, .(value = as.numeric(.N)), by = cohort_gender]
+table_cohort <- make_row(stat, cohort_columns, "Sample", "Filtered seeds", "n")
+
+# Women's and men's shares of each cohort (so the Women column is the share female)
+fs_cohort[, cohort_size := .N, by = cohort_decade]
+stat <- fs_cohort[, .(value = .N / cohort_size[1]), by = cohort_gender]
+table_cohort <- rbind(table_cohort, make_row(stat, cohort_columns, "Sample", "Share of cohort (%)", "pct"))
+
+## Career
+
+stat <- fs_cohort[, .(value = as.numeric(median(first_article_year))), by = cohort_gender]
+table_cohort <- rbind(table_cohort, make_row(stat, cohort_columns, "Career", "First article year, median", "int"))
+
+stat <- fs_cohort[, .(value = mean(career_age)), by = cohort_gender]
+table_cohort <- rbind(table_cohort, make_row(stat, cohort_columns, "Career", "Career age (years), mean", "dec1"))
+
+# No tenure row: the older cohorts are tenured by construction of the tenure rule
+
+## Articles, 1990-2025
+
+stat <- fs_cohort[, .(value = mean(n_articles_window)), by = cohort_gender]
+table_cohort <- rbind(table_cohort, make_row(stat, cohort_columns, "Articles", "Per filtered seed, mean", "dec1"))
+
+stat <- fs_cohort[, .(value = as.numeric(median(n_articles_window))), by = cohort_gender]
+table_cohort <- rbind(table_cohort, make_row(stat, cohort_columns, "Articles", "Per filtered seed, median", "dec1"))
+
+stat <- fs_cohort[, .(value = mean(articles_per_year)), by = cohort_gender]
+table_cohort <- rbind(table_cohort, make_row(stat, cohort_columns, "Articles", "Per career year, mean", "dec2"))
+
+stat <- fs_cohort[, .(value = median(articles_per_year)), by = cohort_gender]
+table_cohort <- rbind(table_cohort, make_row(stat, cohort_columns, "Articles", "Per career year, median", "dec2"))
+
+## Surname initial
+
+stat <- fs_cohort[, .(value = mean(initial_position)), by = cohort_gender]
+table_cohort <- rbind(table_cohort, make_row(stat, cohort_columns, "Surname initial", "Position in alphabet (A = 1), mean", "dec1"))
+
+stat <- fs_cohort[, .(value = mean(initial_position <= 13)), by = cohort_gender]
+table_cohort <- rbind(table_cohort, make_row(stat, cohort_columns, "Surname initial", "A to M (%)", "pct"))
+
+## Surname origin: share of each column in each IPUMS group
+
+for (o in origin_order) {
+	stat <- fs_cohort[, .(value = mean(origin_table == o)), by = cohort_gender]
+	table_cohort <- rbind(table_cohort, make_row(stat, cohort_columns, "Surname origin, IPUMS group (% of column)", o, "pct"))
+}
+
+save_table(table_cohort, "desc_table4_cohorts", out_dir, overleaf_dir)
+
+
+#####################################################
+# Table 5. Surname initial by surname origin
+#####################################################
+
+# One row per IPUMS group, one column per gender (as in Table 1)
+
+## Mean position in the alphabet
+
+table_origin <- data.table()
+for (o in origin_order) {
+	stat <- fs_both[origin_table == o, .(value = mean(initial_position)), by = gender_group]
+	table_origin <- rbind(table_origin, make_row(stat, groups, "Position in alphabet (A = 1), mean", o, "dec1"))
+}
+
+## Number of filtered seeds behind each mean
+
+for (o in origin_order) {
+	stat <- fs_both[origin_table == o, .(value = as.numeric(.N)), by = gender_group]
+	table_origin <- rbind(table_origin, make_row(stat, groups, "Filtered seeds", o, "n"))
+}
+
+# A group with nobody in it has 0 people (its mean stays a dash)
+for (g in groups) {
+	table_origin[panel == "Filtered seeds" & is.na(get(g)), (g) := 0]
+}
+
+save_table(table_origin, "desc_table5_initial_by_origin", out_dir, overleaf_dir)
+
+
+#####################################################
 # Figure. Surname initials by gender
 #####################################################
 
@@ -342,6 +477,179 @@ fig_initials <- fig_initials + scale_y_continuous(labels = scales::percent, expa
 fig_initials <- fig_initials + labs(x = "Surname initial", y = "Share of filtered seeds (within gender)")
 fig_initials <- fig_initials + theme_paper
 save_figure(fig_initials, "desc_initials_by_gender.pdf", out_dir, overleaf_dir)
+
+
+## Tests: do women's and men's initials differ?
+
+# Women's and men's initial positions (A = 1)
+position_women <- fs[gender_group == "Women", initial_position]
+position_men <- fs[gender_group == "Men", initial_position]
+
+# Difference in means (t-test) and in distributions (Kolmogorov-Smirnov, alphabet as ordered)
+p_ttest <- t.test(position_women, position_men)$p.value
+p_ks <- suppressWarnings(ks.test(position_women, position_men)$p.value)
+
+# Independence of initial and gender (letters as categories). Simulated p-value, because
+# many letters have few people.
+chisq_draws <- 10000
+set.seed(5200)
+coded <- fs[gender_group %in% c("Women", "Men")]
+p_chisq <- chisq.test(table(coded$initial, coded$gender_group),
+	simulate.p.value = TRUE, B = chisq_draws)$p.value
+
+# Most common initials, among the people in the figure (coded gender)
+initial_counts <- coded[, .N, by = initial]
+setorder(initial_counts, -N)
+
+
+#####################################################
+# Numbers for the text (desc_numbers.tex)
+#####################################################
+
+# Each number becomes a LaTeX command, e.g. \filteredAuthorCount -> 770. Shares are
+# percents without the percent sign (write \womenSharePct\% in the text).
+numbers <- data.table(name = character(), value = character())
+
+## Sample construction
+
+numbers <- add_number(numbers, "seedCount", nrow(controls), "n")
+numbers <- add_number(numbers, "filteredAuthorCount", nrow(fs), "n")
+numbers <- add_number(numbers, "filteredPaperCount", n_with_fs, "n")
+numbers <- add_number(numbers, "rawRecordCount", n_raw, "n")
+numbers <- add_number(numbers, "journalArticleCount", n_articles_raw, "n")
+numbers <- add_number(numbers, "duplicateCopyCount", n_articles_raw - n_clean, "n")
+numbers <- add_number(numbers, "windowArticleCount", n_window, "n")
+numbers <- add_number(numbers, "nonArticlePct", 1 - n_articles_raw / n_raw, "pct")
+numbers <- add_number(numbers, "noDoiPct", mean(is.na(fs_papers$doi)), "pct")
+
+# Sample flow: before and after the article-count rule (the largest drop)
+numbers <- add_number(numbers, "beforeMinArticlesCount", table_coverage[label == "At most half of papers list a business school", N], "n")
+numbers <- add_number(numbers, "afterMinArticlesCount", table_coverage[label == "At least 3 journal articles", N], "n")
+numbers <- add_number(numbers, "minArticles", faculty_min_articles, "int")
+
+## Filtered-seed criteria and the 1990 rule
+
+numbers <- add_number(numbers, "filterCriteriaCount", 5, "int")
+numbers <- add_number(numbers, "cohortCutoffYear", faculty_first_article_from, "int")
+
+# People the 1990 rule drops who pass every other criterion: when they started, and whether
+# they still publish
+numbers <- add_number(numbers, "cohortDroppedCount", nrow(cohort_dropped), "n")
+numbers <- add_number(numbers, "cohortDroppedPreSeventyPct", mean(cohort_dropped$first_article_year < 1970), "pct")
+numbers <- add_number(numbers, "cohortDroppedSeventiesEightiesPct", mean(cohort_dropped$first_article_year >= 1970), "pct")
+numbers <- add_number(numbers, "cohortDroppedRecentPubPct", mean(cohort_dropped$last_pub_year >= 2022, na.rm = TRUE), "pct")
+
+## Gender
+
+numbers <- add_number(numbers, "womenCount", fs[gender_group == "Women", .N], "n")
+numbers <- add_number(numbers, "menCount", fs[gender_group == "Men", .N], "n")
+numbers <- add_number(numbers, "genderNotCodedCount", fs[gender_group == "Not coded", .N], "n")
+numbers <- add_number(numbers, "womenSharePct", fs[gender_group == "Women", .N] / nrow(fs), "pct")
+numbers <- add_number(numbers, "genderGuesserCount", n_guesser, "n")
+numbers <- add_number(numbers, "genderWgndOnlyCount", n_wgnd_only, "n")
+numbers <- add_number(numbers, "genderCodedCount", fs[!is.na(gender), .N], "n")
+
+# gender-guesser alone: who it codes, and who it leaves blank
+numbers <- add_number(numbers, "guesserWomenCount", fs[gender_guesser == "F", .N], "n")
+numbers <- add_number(numbers, "guesserMenCount", fs[gender_guesser == "M", .N], "n")
+numbers <- add_number(numbers, "guesserBlankCount", fs[is.na(gender_guesser), .N], "n")
+guesser_blank <- fs[is.na(gender_guesser)]
+numbers <- add_number(numbers, "guesserBlankAsiaPct", mean(guesser_blank$origin %in% c("south_asia", "other_asia")), "pct")
+
+# Not coded by either source: surname origin
+not_coded <- fs[is.na(gender)]
+numbers <- add_number(numbers, "notCodedOtherAsiaPct", mean(not_coded$origin == "other_asia"), "pct")
+numbers <- add_number(numbers, "notCodedSouthAsiaPct", mean(not_coded$origin == "south_asia"), "pct")
+
+# The two sources compared across every author in the data (seeds and coauthors)
+both_all <- gender_all[!is.na(gender_guesser) & !is.na(gender_wgnd)]
+numbers <- add_number(numbers, "genderAllAuthorsCount", nrow(gender_all), "n")
+numbers <- add_number(numbers, "genderBothSourcesCount", nrow(both_all), "n")
+numbers <- add_number(numbers, "genderSourcesDisagreeCount", sum(both_all$gender_guesser != both_all$gender_wgnd), "n")
+
+## Career (all filtered seeds)
+
+numbers <- add_number(numbers, "firstArticleYearMedian", median(fs$first_article_year), "int")
+numbers <- add_number(numbers, "careerAgeMean", mean(fs$career_age), "dec1")
+numbers <- add_number(numbers, "tenuredPct", mean(fs$tenure == 1, na.rm = TRUE), "pct")
+
+## PhD year and tenure rules (settings), and how often each rule applies
+
+numbers <- add_number(numbers, "gradSpellMaxYears", grad_spell_max, "int")
+numbers <- add_number(numbers, "tenureClockYears", tenure_clock, "int")
+numbers <- add_number(numbers, "tenureCutoffYear", snapshot_year - tenure_clock, "int")
+numbers <- add_number(numbers, "denialMinYears", denial_min, "int")
+numbers <- add_number(numbers, "denialMaxYears", denial_max, "int")
+numbers <- add_number(numbers, "gradSpellPct", mean(fs$grad_spell == 1), "pct")
+numbers <- add_number(numbers, "tenureDenialPct", mean(fs$tenure_denial_inferred == TRUE, na.rm = TRUE), "pct")
+
+## Surname initial (figure and its notes)
+
+numbers <- add_number(numbers, "initialMeanWomen", mean(position_women), "dec1")
+numbers <- add_number(numbers, "initialMeanMen", mean(position_men), "dec1")
+numbers <- add_number(numbers, "initialMedianWomen", median(position_women), "int")
+numbers <- add_number(numbers, "initialMedianMen", median(position_men), "int")
+numbers <- add_number(numbers, "initialSdWomen", sd(position_women), "dec1")
+numbers <- add_number(numbers, "initialSdMen", sd(position_men), "dec1")
+numbers <- add_number(numbers, "initialAtoMPctWomen", mean(position_women <= 13), "pct")
+numbers <- add_number(numbers, "initialAtoMPctMen", mean(position_men <= 13), "pct")
+
+# How much one person moves a letter's share among women (percentage points)
+numbers <- add_number(numbers, "oneWomanSharePct", 1 / length(position_women), "pct")
+numbers <- add_number(numbers, "initialTtestP", p_ttest, "dec2")
+numbers <- add_number(numbers, "initialKsP", p_ks, "dec2")
+numbers <- add_number(numbers, "initialChisqP", p_chisq, "dec2")
+numbers <- add_number(numbers, "initialChisqDraws", chisq_draws, "n")
+numbers <- add_number(numbers, "topInitialOne", initial_counts$initial[1], "text")
+numbers <- add_number(numbers, "topInitialOneCount", initial_counts$N[1], "n")
+numbers <- add_number(numbers, "topInitialTwo", initial_counts$initial[2], "text")
+numbers <- add_number(numbers, "topInitialTwoCount", initial_counts$N[2], "n")
+numbers <- add_number(numbers, "topInitialThree", initial_counts$initial[3], "text")
+numbers <- add_number(numbers, "topInitialThreeCount", initial_counts$N[3], "n")
+
+## Papers
+
+numbers <- add_number(numbers, "articlesPerSeedMedian", median(fs$n_articles_window), "dec1")
+numbers <- add_number(numbers, "articlesPerYearMedian", median(fs$articles_per_year), "dec2")
+numbers <- add_number(numbers, "topFivePct", group_articles[gender_group == "All", mean(journal %in% top_five)], "pct")
+numbers <- add_number(numbers, "topFivePctWomen", group_articles[gender_group == "Women", mean(journal %in% top_five)], "pct")
+numbers <- add_number(numbers, "topFivePctMen", group_articles[gender_group == "Men", mean(journal %in% top_five)], "pct")
+
+## Surname origin ratings
+
+numbers <- add_number(numbers, "ratersAllAgreeCount", fs[origin_votes == 3, .N], "n")
+numbers <- add_number(numbers, "ratersTwoAgreeCount", fs[origin_votes == 2, .N], "n")
+numbers <- add_number(numbers, "ratersNoMajorityCount", fs[origin == "no_majority", .N], "n")
+
+# Agreement between each pair of raters on the IPUMS group, among the filtered seeds:
+# share agreeing, and Cohen's kappa (agreement beyond what chance would give)
+fs_ratings <- ratings[scopus_author_id %in% fs$scopus_author_id]
+wide <- dcast(fs_ratings, scopus_author_id ~ rater, value.var = "group")
+rater_pairs <- list(c("opus", "sonnet"), c("opus", "haiku"), c("sonnet", "haiku"))
+pair_agree <- c()
+pair_kappa <- c()
+for (pair in rater_pairs) {
+	first <- wide[[pair[1]]]
+	second <- wide[[pair[2]]]
+	both_levels <- union(first, second)
+	cross <- table(factor(first, both_levels), factor(second, both_levels))
+	observed <- sum(diag(cross)) / sum(cross)
+	expected <- sum(rowSums(cross) * colSums(cross)) / sum(cross)^2
+	pair_agree <- c(pair_agree, observed)
+	pair_kappa <- c(pair_kappa, (observed - expected) / (1 - expected))
+}
+numbers <- add_number(numbers, "raterAgreeMinPct", min(pair_agree), "pct")
+numbers <- add_number(numbers, "raterAgreeMaxPct", max(pair_agree), "pct")
+numbers <- add_number(numbers, "raterKappaMin", min(pair_kappa), "dec2")
+numbers <- add_number(numbers, "raterKappaMax", max(pair_kappa), "dec2")
+
+## Surname origin groups (E&Y version: South Asia = "Indian", Other Asia, everyone else)
+
+numbers <- add_number(numbers, "originSouthAsiaCount", fs[origin == "south_asia", .N], "n")
+numbers <- add_number(numbers, "originOtherAsiaCount", fs[origin == "other_asia", .N], "n")
+numbers <- add_number(numbers, "originWesternEuropePct", mean(fs$origin == "western_europe"), "pct")
+
+save_numbers(numbers, "desc_numbers", out_dir, overleaf_dir)
 
 
 #####################################################
