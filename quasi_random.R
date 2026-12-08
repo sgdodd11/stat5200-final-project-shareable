@@ -93,6 +93,17 @@ joint_test <- anova(reg_origin_coded, reg_balance)
 joint_f <- joint_test$F[2]
 joint_p <- joint_test$`Pr(>F)`[2]
 
+## Robustness: department fixed effects
+
+# Absorb any difference in initials across departments (e.g. from different hiring pools)
+reg_balance_dept <- lm(initial_position ~ female + cohort_decades + origin_factor + factor(home_university), data = coded)
+coefs_dept <- summary(reg_balance_dept)$coefficients
+
+# Joint test of gender and cohort, with both sets of fixed effects
+reg_origin_dept <- lm(initial_position ~ origin_factor + factor(home_university), data = coded)
+joint_test_dept <- anova(reg_origin_dept, reg_balance_dept)
+joint_p_dept <- joint_test_dept$`Pr(>F)`[2]
+
 
 #####################################################
 # 2. How much of the initial surname origin explains
@@ -162,11 +173,12 @@ save_table(table_qr, "qr_table_balance", out_dir, overleaf_dir)
 # Appendix table: the full regressions
 #####################################################
 
-# Three columns: (1) origin only, all filtered seeds; (2) origin only, coded gender (the
-# baseline for the joint test); (3) adding gender and cohort. Column names "Top | Sub"
-# give a two-level header (helpers/table_settings.R).
-models <- list(reg_origin, reg_origin_coded, reg_balance)
-model_columns <- c("All filtered seeds | (1)", "Coded gender | (2)", "Coded gender | (3)")
+# Four columns: (1) origin only, all filtered seeds; (2) origin only, coded gender (the
+# baseline for the joint test); (3) adding gender and cohort; (4) adding department fixed
+# effects (not shown as rows). Column names "Top | Sub" give a two-level header
+# (helpers/table_settings.R).
+models <- list(reg_origin, reg_origin_coded, reg_balance, reg_balance_dept)
+model_columns <- c("All filtered seeds | (1)", "Coded gender | (2)", "Coded gender | (3)", "Coded gender | (4)")
 
 # The rows: every coefficient, then fit statistics
 terms <- c("female", "cohort_decades", paste0("origin_factor", levels(fs$origin_factor)[-1]), "(Intercept)")
@@ -194,6 +206,15 @@ for (i in seq_along(terms)) {
 	table_full <- rbind(table_full, coef_row, se_row)
 }
 
+## Department fixed effects: only in column (4)
+
+dept_row <- data.table(panel = "Fixed effects", label = "Department", fmt = "text")
+for (m in seq_along(models)) {
+	dept_row[, (model_columns[m]) := "No"]
+}
+dept_row[, (model_columns[4]) := "Yes"]
+table_full <- rbind(table_full, dept_row)
+
 ## Fit statistics
 
 fit_panel <- "Fit"
@@ -213,8 +234,10 @@ for (m in seq_along(models)) {
 	joint_row[, (model_columns[m]) := "--"]
 }
 
-# The joint test of gender and cohort is column (3) against column (2)
+# The joint test of gender and cohort: column (3) against column (2), and column (4)
+# against the same regression without gender and cohort
 joint_row[, (model_columns[3]) := format_p(joint_p)]
+joint_row[, (model_columns[4]) := format_p(joint_p_dept)]
 
 table_full <- rbind(table_full, n_row, rsq_row, adj_rsq_row, f_row, joint_row)
 
@@ -241,6 +264,26 @@ numbers <- add_number(numbers, "balanceCohortSe", coefs["cohort_decades", "Std. 
 numbers <- add_number(numbers, "balanceCohortP", coefs["cohort_decades", "Pr(>|t|)"], "dec2")
 numbers <- add_number(numbers, "balanceJointF", joint_f, "dec2")
 numbers <- add_number(numbers, "balanceJointP", format_p(joint_p), "text")
+
+# 95% confidence intervals: which differences the data rule out
+intervals <- confint(reg_balance, level = 0.95)
+numbers <- add_number(numbers, "balanceFemaleLow", format_coef(intervals["female", 1]), "text")
+numbers <- add_number(numbers, "balanceFemaleHigh", format_coef(intervals["female", 2]), "text")
+numbers <- add_number(numbers, "balanceCohortLow", format_coef(intervals["cohort_decades", 1]), "text")
+numbers <- add_number(numbers, "balanceCohortHigh", format_coef(intervals["cohort_decades", 2]), "text")
+
+# Yardsticks for the intervals: the spread of initials, and the Eastern European gap
+numbers <- add_number(numbers, "balanceInitialSd", sd(coded$initial_position), "dec1")
+numbers <- add_number(numbers, "balanceEasternEuropeCoef", coefs["origin_factoreastern_europe", "Estimate"], "dec1")
+
+## Balance with department fixed effects
+
+numbers <- add_number(numbers, "deptCount", uniqueN(coded$home_university), "n")
+numbers <- add_number(numbers, "deptFemaleCoef", format_coef(coefs_dept["female", "Estimate"]), "text")
+numbers <- add_number(numbers, "deptFemaleP", coefs_dept["female", "Pr(>|t|)"], "dec2")
+numbers <- add_number(numbers, "deptCohortCoef", format_coef(coefs_dept["cohort_decades", "Estimate"]), "text")
+numbers <- add_number(numbers, "deptCohortP", coefs_dept["cohort_decades", "Pr(>|t|)"], "dec2")
+numbers <- add_number(numbers, "deptJointP", format_p(joint_p_dept), "text")
 
 ## Origin
 
