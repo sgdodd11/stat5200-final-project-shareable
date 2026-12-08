@@ -91,12 +91,17 @@ escape_latex <- function(text) {
 # "1990-1999 | Women") get a two-level header: "Top" spans its subcolumns.
 # Optional title: one more header row above everything, in italics, centered over all the
 # value columns (e.g. the dependent variable of a regression table).
+# Columns named "spacer" (or "spacer2", ...) are left blank, with no header and no rule:
+# a gap between groups of columns.
 write_latex_table <- function(table, file_path, title = NULL) {
 	printed <- format_table(table)
 	value_cols <- setdiff(names(printed), c("panel", "label"))
 	n_cols <- length(value_cols) + 1
+	is_spacer <- grepl("^spacer", value_cols)
 
-	lines <- paste0("\\begin{tabular}{l", strrep("r", length(value_cols)), "}")
+	col_types <- rep("r", length(value_cols))
+	col_types[is_spacer] <- "c"
+	lines <- paste0("\\begin{tabular}{l", paste(col_types, collapse = ""), "}")
 	lines <- c(lines, "\\toprule")
 
 	if (!is.null(title)) {
@@ -104,22 +109,27 @@ write_latex_table <- function(table, file_path, title = NULL) {
 		lines <- c(lines, paste0("\\cmidrule(lr){2-", n_cols, "}"))
 	}
 
-	if (all(grepl(" | ", value_cols, fixed = TRUE))) {
+	if (all(grepl(" | ", value_cols[!is_spacer], fixed = TRUE))) {
 		# Two-level header: top names spanning runs of subcolumns, a rule under each, then
-		# the subcolumn names
+		# the subcolumn names. Spacer columns get blank headers and no rule.
 		name_parts <- strsplit(value_cols, " | ", fixed = TRUE)
 		tops <- sapply(name_parts, function(parts) parts[1])
 		subs <- sapply(name_parts, function(parts) parts[2])
+		tops[is_spacer] <- paste0("spacer", which(is_spacer))
+		subs[is_spacer] <- ""
 		runs <- rle(tops)
 		run_ends <- cumsum(runs$lengths)
 		run_starts <- run_ends - runs$lengths + 1
+		run_is_spacer <- grepl("^spacer", runs$values)
 		top_cells <- paste0("\\multicolumn{", runs$lengths, "}{c}{", escape_latex(runs$values), "}")
+		top_cells[run_is_spacer] <- ""
 		lines <- c(lines, paste0(" & ", paste(top_cells, collapse = " & "), " \\\\"))
 		rules <- paste0("\\cmidrule(lr){", run_starts + 1, "-", run_ends + 1, "}")
+		rules <- rules[!run_is_spacer]
 		lines <- c(lines, paste(rules, collapse = " "))
 		lines <- c(lines, paste0(" & ", paste(escape_latex(subs), collapse = " & "), " \\\\"))
 	} else {
-		lines <- c(lines, paste0(" & ", paste(value_cols, collapse = " & "), " \\\\"))
+		lines <- c(lines, paste0(" & ", paste(escape_latex(value_cols), collapse = " & "), " \\\\"))
 	}
 	lines <- c(lines, "\\midrule")
 
