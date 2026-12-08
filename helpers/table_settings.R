@@ -86,6 +86,15 @@ escape_latex <- function(text) {
 	return(text)
 }
 
+# A column header for LaTeX: escaped, and stacked over two or more lines if the name
+# contains a LaTeX line break (e.g. "Intentional \\\\ alphabetical (%)" in R)
+format_header <- function(text) {
+	text <- escape_latex(text)
+	stacked <- grepl("\\\\", text, fixed = TRUE)
+	text[stacked] <- paste0("\\shortstack{", text[stacked], "}")
+	return(text)
+}
+
 # Writes the table as a LaTeX tabular (needs \usepackage{booktabs}): panel names as
 # italic headers, rows indented under them. Columns named "Top | Sub" (e.g.
 # "1990-1999 | Women") get a two-level header: "Top" spans its subcolumns.
@@ -93,13 +102,15 @@ escape_latex <- function(text) {
 # value columns (e.g. the dependent variable of a regression table).
 # Columns named "spacer" (or "spacer2", ...) are left blank, with no header and no rule:
 # a gap between groups of columns.
-write_latex_table <- function(table, file_path, title = NULL) {
+# align: how the value columns are aligned, "r" (right, the default) or "c" (centered, e.g.
+# for regression tables). The label column is always left-aligned.
+write_latex_table <- function(table, file_path, title = NULL, align = "r") {
 	printed <- format_table(table)
 	value_cols <- setdiff(names(printed), c("panel", "label"))
 	n_cols <- length(value_cols) + 1
 	is_spacer <- grepl("^spacer", value_cols)
 
-	col_types <- rep("r", length(value_cols))
+	col_types <- rep(align, length(value_cols))
 	col_types[is_spacer] <- "c"
 	lines <- paste0("\\begin{tabular}{l", paste(col_types, collapse = ""), "}")
 	lines <- c(lines, "\\toprule")
@@ -127,9 +138,9 @@ write_latex_table <- function(table, file_path, title = NULL) {
 		rules <- paste0("\\cmidrule(lr){", run_starts + 1, "-", run_ends + 1, "}")
 		rules <- rules[!run_is_spacer]
 		lines <- c(lines, paste(rules, collapse = " "))
-		lines <- c(lines, paste0(" & ", paste(escape_latex(subs), collapse = " & "), " \\\\"))
+		lines <- c(lines, paste0(" & ", paste(format_header(subs), collapse = " & "), " \\\\"))
 	} else {
-		lines <- c(lines, paste0(" & ", paste(escape_latex(value_cols), collapse = " & "), " \\\\"))
+		lines <- c(lines, paste0(" & ", paste(format_header(value_cols), collapse = " & "), " \\\\"))
 	}
 	lines <- c(lines, "\\midrule")
 
@@ -149,12 +160,12 @@ write_latex_table <- function(table, file_path, title = NULL) {
 }
 
 # Saves the table as CSV (numbers printed) and LaTeX, to the output folder and to the
-# Overleaf folder if it exists. Optional title: see write_latex_table().
-save_table <- function(table, file_name, out_dir, overleaf_dir, title = NULL) {
+# Overleaf folder if it exists. Optional title and align: see write_latex_table().
+save_table <- function(table, file_name, out_dir, overleaf_dir, title = NULL, align = "r") {
 	fwrite(format_table(table), paste0(out_dir, file_name, ".csv"))
-	write_latex_table(table, paste0(out_dir, file_name, ".tex"), title)
+	write_latex_table(table, paste0(out_dir, file_name, ".tex"), title, align)
 	if (dir.exists(overleaf_dir)) {
-		write_latex_table(table, paste0(overleaf_dir, file_name, ".tex"), title)
+		write_latex_table(table, paste0(overleaf_dir, file_name, ".tex"), title, align)
 	}
 }
 

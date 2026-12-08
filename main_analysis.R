@@ -9,6 +9,10 @@
 ##   Primary outcomes, whom people collaborate with (multi-author papers only):
 ##     share of coauthors who are women, share of coauthors at a RePEc top-10 university
 ##     when the paper was published
+##   Secondary outcomes (multi-author papers only):
+##     intentional alphabetical ordering (Waltman 2012), how often the person is listed first
+##     when alphabetical order would not put them first (1 = as often as a random order),
+##     excess share of coauthors whose initial comes after the person's
 ## Input:  ../../data/author_controls_<tag>.csv (from author_controls.R)
 ##         ../../data/coauthor_papers_<tag>_clean.csv, coauthor_authorships_<tag>_clean.csv
 ##           (from clean_papers.R)
@@ -231,6 +235,104 @@ whom[is.nan(share_coauthors_top10), share_coauthors_top10 := NA]
 setnames(whom, "person_id", "scopus_author_id")
 
 people <- merge(people, whom, by = "scopus_author_id", all.x = TRUE)
+
+
+#####################################################
+# Secondary outcomes: author order and partner choice
+#####################################################
+
+## Sort key for alphabetical order: the full surname, accents removed, lower case, letters
+## only ("de Souza" -> "desouza", "Çelik" -> "celik")
+
+auth[, sort_key := stri_trans_general(surname, "Latin-ASCII")]
+auth[, sort_key := tolower(sort_key)]
+auth[, sort_key := gsub("[^a-z]", "", sort_key)]
+auth[sort_key == "", sort_key := NA]
+auth[, position := as.integer(author_seq)]
+
+# Every author on each person's multi-author papers, in byline order. Papers where any
+# author has no usable surname are dropped, since their order can't be checked.
+bylines <- auth[eid %in% multi_papers$eid, .(eid, scopus_author_id, position, sort_key)]
+bylines[, any_missing := any(is.na(sort_key)), by = eid]
+bylines <- bylines[any_missing == FALSE]
+setorder(bylines, eid, position)
+
+## Per paper: alphabetical or not, and the chance a random order would be
+
+# Alphabetical: surnames in byline order never go backwards
+paper_order <- bylines[, .(n = .N, alphabetical = as.integer(!is.unsorted(sort_key))), by = eid]
+
+# Chance: a random order is alphabetical with probability 1/n!, or (product over sets of
+# identical surnames of their size!)/n!, since identical surnames can go in any order
+ties <- bylines[, .(tie_size = .N), by = .(eid, sort_key)]
+ties <- ties[, .(tie_orders = prod(factorial(tie_size))), by = eid]
+paper_order <- merge(paper_order, ties, by = "eid")
+paper_order[, chance := tie_orders / factorial(n)]
+
+# Waltman (2012): (a - c) / (1 - c) estimates the probability the authors chose alphabetical
+# order. Papers where every surname is identical (c = 1) say nothing and are dropped.
+paper_order <- paper_order[chance < 1]
+paper_order[, intentional := (alphabetical - chance) / (1 - chance)]
+
+## Intentional alphabetical ordering, per person (in percentage points)
+
+person_order <- merge(multi_papers, paper_order[, .(eid, n, intentional)], by = "eid")
+order_outcome <- person_order[, .(intentional_alph_pp = 100 * mean(intentional)), by = person_id]
+
+## Listed first when alphabetical order would not put them first
+
+# The person's own sort key and byline position on each paper, and the paper's earliest key
+own <- merge(multi_papers, bylines[, .(eid, person_id = scopus_author_id, own_key = sort_key, own_position = position)],
+	by = c("eid", "person_id"))
+earliest <- bylines[, .(earliest_key = min(sort_key)), by = eid]
+own <- merge(own, earliest, by = "eid")
+own <- merge(own, paper_order[, .(eid, n)], by = "eid")
+
+# Not alphabetically first: some coauthor's surname comes strictly before theirs
+own <- own[own_key > earliest_key]
+
+# Score n if listed first, 0 if not: a random order puts them first with probability 1/n,
+# so the score averages 1 under random ordering at any team size, and 0 under strict
+# alphabetical order
+own[, first_score := n * as.integer(own_position == 1)]
+first_outcome <- own[, .(first_when_not_alph_first = mean(first_score)), by = person_id]
+
+## Partner choice: coauthors whose initial comes after the person's
+
+# Initials of every distinct author in the data (the pool coauthors could come from)
+pool <- unique(auth[!is.na(sort_key), .(scopus_author_id, pool_initial = toupper(substr(sort_key, 1, 1)))],
+	by = "scopus_author_id")
+pool_counts <- pool[, .N, by = pool_initial]
+
+# Expected share later for each initial: among pool authors with a different initial, the
+# share whose initial comes after it
+expected <- data.table(initial = LETTERS)
+for (i in seq_along(LETTERS)) {
+	n_later <- pool_counts[pool_initial > LETTERS[i], sum(N)]
+	n_earlier <- pool_counts[pool_initial < LETTERS[i], sum(N)]
+	expected$expected_later[i] <- n_later / (n_later + n_earlier)
+}
+
+# Each paper's share of coauthors with a later initial, among coauthors with a different
+# initial; then averaged over the person's papers (each paper counts once)
+partners <- merge(coauthors[, .(person_id, eid, scopus_author_id)], pool, by = "scopus_author_id")
+partners <- merge(partners, people[, .(person_id = scopus_author_id, initial)], by = "person_id")
+partners <- partners[pool_initial != initial]
+partners[, later := as.integer(pool_initial > initial)]
+paper_later <- partners[, .(share_later = mean(later)), by = .(person_id, eid)]
+partner_outcome <- paper_later[, .(share_later_coauthors = mean(share_later)), by = person_id]
+
+# Minus the expected share for the person's initial (in percentage points)
+partner_outcome <- merge(partner_outcome, people[, .(person_id = scopus_author_id, initial)], by = "person_id")
+partner_outcome <- merge(partner_outcome, expected, by = "initial")
+partner_outcome[, excess_later_coauthors_pp := 100 * (share_later_coauthors - expected_later)]
+
+## Add to each person
+
+secondary <- merge(order_outcome, first_outcome, by = "person_id", all = TRUE)
+secondary <- merge(secondary, partner_outcome[, .(person_id, excess_later_coauthors_pp)], by = "person_id", all = TRUE)
+setnames(secondary, "person_id", "scopus_author_id")
+people <- merge(people, secondary, by = "scopus_author_id", all.x = TRUE)
 
 
 #####################################################
@@ -477,11 +579,25 @@ estimate_outcome <- function(y) {
 	for (e in seq_along(estimates)) {
 		cells <- c(cells, format_coef(estimates[e]), sprintf("(%.3f)", ses[e]))
 	}
-	cells <- c(cells, "Yes", "Yes", sprintf("%.2f", mean(data_y[[y]])),
+	cells <- c(cells, "Yes", "Yes", sub("^-", "\\\\ensuremath{-}", sprintf("%.2f", mean(data_y[[y]]))),
 		format_number(nrow(data_y), "n"), sprintf("%.3f", summary(reg)$r.squared))
 
+	# p-values and 95% confidence intervals from the t distribution with the regression's
+	# residual degrees of freedom
+	df_resid <- reg$df.residual
+	p_values <- 2 * pt(-abs(estimates / ses), df_resid)
+	t_crit <- qt(0.975, df_resid)
+
+	# Joint test that the initial has no effect for men or women (initial and interaction
+	# both zero), robust Wald F. With intentional ordering as the outcome, this is the
+	# first-stage F of the instrumental-variables strategy.
+	initial_terms <- c("initial_centered", "initial_centered:female")
+	b_initial <- b[initial_terms]
+	joint_f <- as.numeric(t(b_initial) %*% solve(V[initial_terms, initial_terms]) %*% b_initial) / 2
+
 	estimates_kept <- data.table(outcome = y, term = c("men", "women", "interaction", "female"),
-		estimate = estimates, se = ses, n = nrow(data_y))
+		estimate = estimates, se = ses, p = p_values, low = estimates - t_crit * ses,
+		high = estimates + t_crit * ses, n = nrow(data_y), joint_f = joint_f)
 
 	return(list(cells = cells, estimates = estimates_kept))
 }
@@ -490,7 +606,7 @@ estimate_outcome <- function(y) {
 
 primary_outcomes <- c("mean_coauthors", "share_solo_pp", "share_large_team_pp",
 	"share_coauthors_female_pp", "share_coauthors_top10_pp")
-primary_columns <- c("How much they collaborate | Coauthors per paper",
+primary_columns <- c("How much they collaborate | Coauthors \\\\ per paper",
 	"How much they collaborate | Solo (%)",
 	paste0("How much they collaborate | ", large_team_min, "+ authors (%)"),
 	"Whom they collaborate with | Women (%)",
@@ -504,12 +620,13 @@ for (j in seq_along(primary_outcomes)) {
 	results <- rbind(results, one$estimates)
 }
 
-save_table(table_primary, "main_table_primary", out_dir, overleaf_dir)
+save_table(table_primary, "main_table_primary", out_dir, overleaf_dir, align = "c")
 
-## Secondary outcomes (built in the next section)
+## Secondary outcomes
 
-secondary_outcomes <- c("intentional_alph", "first_when_not_alph_first", "excess_later_coauthors_pp")
-secondary_columns <- c("Intentional alphabetical", "Listed first", "Later-initial coauthors (%)")
+secondary_outcomes <- c("intentional_alph_pp", "first_when_not_alph_first", "excess_later_coauthors_pp")
+secondary_columns <- c("Intentional \\\\ alphabetical (%)", "Listed first \\\\ (1 = random)",
+	"Later-initial \\\\ coauthors, excess (%)")
 
 table_secondary <- copy(table_rows)
 for (j in seq_along(secondary_outcomes)) {
@@ -518,7 +635,7 @@ for (j in seq_along(secondary_outcomes)) {
 	results <- rbind(results, one$estimates)
 }
 
-save_table(table_secondary, "main_table_secondary", out_dir, overleaf_dir)
+save_table(table_secondary, "main_table_secondary", out_dir, overleaf_dir, align = "c")
 print(results, digits = 3)
 
 
@@ -560,6 +677,64 @@ for (i in seq_len(nrow(gender_tests))) {
 	}
 	numbers <- add_number(numbers, paste0(name, "P"), p_text, "text")
 }
+
+## Regressions (main_table_primary, main_table_secondary)
+
+# p-values: two decimals, or "<0.01"
+format_p <- function(p) {
+	if (p < 0.01) {
+		return("\\ensuremath{<}0.01")
+	}
+	return(sprintf("%.2f", p))
+}
+
+# Command names: reg + outcome + term + statistic, e.g. \regAlphMenCoef, \regAlphMenSe,
+# \regAlphMenP, \regAlphMenLow and \regAlphMenHigh (95% confidence interval). Same three
+# decimals as the tables. Terms: Men, Women (the initial's effect), Inter (female x
+# initial), Female (female at M).
+# Plus the change from A to Z (25 letters) for men and women, with its 95% confidence
+# interval: \regAlphMenAtoZ, \regAlphMenAtoZLow, \regAlphMenAtoZHigh. One decimal (two for
+# coauthors per paper and listed first).
+reg_names <- c(mean_coauthors = "Coauthors", share_solo_pp = "Solo", share_large_team_pp = "LargeTeam",
+	share_coauthors_female_pp = "WomenCoauth", share_coauthors_top10_pp = "TopCoauth",
+	intentional_alph_pp = "Alph", first_when_not_alph_first = "First",
+	excess_later_coauthors_pp = "Later")
+term_names <- c(men = "Men", women = "Women", interaction = "Inter", female = "Female")
+letters_a_to_z <- 25
+
+for (i in seq_len(nrow(results))) {
+	name <- paste0("reg", reg_names[[results$outcome[i]]], term_names[[results$term[i]]])
+	numbers <- add_number(numbers, paste0(name, "Coef"), format_coef(results$estimate[i]), "text")
+	numbers <- add_number(numbers, paste0(name, "Se"), sprintf("%.3f", results$se[i]), "text")
+	numbers <- add_number(numbers, paste0(name, "P"), format_p(results$p[i]), "text")
+	numbers <- add_number(numbers, paste0(name, "Low"), format_coef(results$low[i]), "text")
+	numbers <- add_number(numbers, paste0(name, "High"), format_coef(results$high[i]), "text")
+
+	if (results$term[i] %in% c("men", "women")) {
+		a_to_z_fmt <- "%.1f"
+		if (results$outcome[i] %in% c("mean_coauthors", "first_when_not_alph_first")) {
+			a_to_z_fmt <- "%.2f"
+		}
+		a_to_z <- letters_a_to_z * c(results$estimate[i], results$low[i], results$high[i])
+		a_to_z <- sub("^-", "\\\\ensuremath{-}", sprintf(a_to_z_fmt, a_to_z))
+		numbers <- add_number(numbers, paste0(name, "AtoZ"), a_to_z[1], "text")
+		numbers <- add_number(numbers, paste0(name, "AtoZLow"), a_to_z[2], "text")
+		numbers <- add_number(numbers, paste0(name, "AtoZHigh"), a_to_z[3], "text")
+	}
+}
+
+## First stage of the instrumental-variables strategy
+
+# Endogenous variable: intentional alphabetical ordering; instrument: the initial. The
+# first-stage F for men is the squared robust t-statistic of the initial; for women, of
+# the initial's effect for women; jointly, the robust Wald F on both initial terms.
+first_stage <- results[outcome == "intentional_alph_pp"]
+numbers <- add_number(numbers, "ivFirstStageFMen",
+	(first_stage[term == "men", estimate] / first_stage[term == "men", se])^2, "dec1")
+numbers <- add_number(numbers, "ivFirstStageFWomen",
+	(first_stage[term == "women", estimate] / first_stage[term == "women", se])^2, "dec1")
+numbers <- add_number(numbers, "ivFirstStageFJoint", first_stage$joint_f[1], "dec1")
+numbers <- add_number(numbers, "ivWeakThreshold", 10, "int")
 
 save_numbers(numbers, "main_numbers", out_dir, overleaf_dir)
 
