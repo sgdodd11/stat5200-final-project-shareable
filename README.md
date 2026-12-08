@@ -35,6 +35,6 @@ reads the three raters' files from the same folder to take the majority vote. It
 warning if any filtered seed has no rating, which happens when the filtered-seed criteria
 change: the new names then need rating, following the prompt, before rerunning step 3.
 
-Requirements: R with `data.table`, `stringi` and `ggplot2`; Python with `pandas` and
+Requirements: R with `data.table`, `stringi`, `ggplot2` and `patchwork`; Python with `pandas` and
 `gender-guesser`. Figures use the Latin Modern Roman font (`helpers/plot_settings.R`) and
 the Mac Quartz graphics device, so they need macOS with Latin Modern installed.

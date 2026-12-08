@@ -32,6 +32,9 @@ source("helpers/table_settings.R")
 # Font (Latin Modern), colors, theme, and save_figure()
 source("helpers/plot_settings.R")
 
+# Several panels side by side in one figure
+library(patchwork)
+
 # Which sample: top10 (the 13 departments in the E&Y or RePEc top 10), top5 (earlier top-5 pull), or penn (Penn pilot)
 tag <- "top10"
 
@@ -343,32 +346,58 @@ gender_tests[p_value < 0.01, label := "p < 0.01"]
 
 ## Figures: one for how much people collaborate, one for whom they collaborate with
 
-# One panel per outcome, side by side in a single row, so every panel has its own axis
-# labels. Text slightly larger than the default theme, for readability in the paper.
-make_means_figure <- function(outcomes) {
-	fig <- ggplot(bars[outcome %in% outcomes], aes(x = group_label, y = mean, fill = gender_group))
+# Each panel's title and y-axis label
+panel_titles <- c(mean_coauthors = "Coauthors per paper",
+	share_solo = "Solo-authorship rates",
+	share_large_team = paste0(large_team_min, "+ authorship rates"),
+	share_coauthors_female = "Women coauthor rates",
+	share_coauthors_top10 = "Top-10 coauthor rates")
+panel_y_labels <- c(mean_coauthors = "Number of coauthors",
+	share_solo = "Percentage solo-authored",
+	share_large_team = paste0("Percentage ", large_team_min, "+ authored"),
+	share_coauthors_female = "Percentage of coauthors\nwho are women",
+	share_coauthors_top10 = "Percentage of coauthors\nat a top-10 university")
+
+# One panel: bars by initial group and gender, 95% confidence intervals, and the
+# women-vs-men p-value over each pair. Text slightly larger than the default theme.
+make_means_panel <- function(o) {
+	fig <- ggplot(bars[outcome == o], aes(x = group_label, y = mean, fill = gender_group))
 	fig <- fig + geom_col(position = position_dodge(width = 0.8), width = 0.75)
 	fig <- fig + geom_errorbar(aes(ymin = ci_low, ymax = ci_high),
 		position = position_dodge(width = 0.8), width = 0.2, linewidth = 0.3)
-	fig <- fig + geom_text(data = gender_tests[outcome %in% outcomes],
+	fig <- fig + geom_text(data = gender_tests[outcome == o],
 		aes(x = group_label, y = label_y, label = label),
 		inherit.aes = FALSE, family = plot_font, size = 3.3)
-	fig <- fig + facet_wrap(~ outcome_name, scales = "free_y", nrow = 1)
 	fig <- fig + scale_x_discrete(labels = c("A--H" = "A–H", "I--Q" = "I–Q", "R--Z" = "R–Z"))
 	fig <- fig + scale_fill_manual(values = c(Women = color_women, Men = color_men), name = NULL)
 	fig <- fig + scale_y_continuous(expand = expansion(mult = c(0, 0.16)))
-	fig <- fig + labs(x = "Surname initial", y = NULL)
+	fig <- fig + labs(title = panel_titles[[o]], x = "Surname initial", y = panel_y_labels[[o]])
 	fig <- fig + theme_paper
 	fig <- fig + theme(text = element_text(size = 13))
-	fig <- fig + theme(strip.text = element_text(size = 12))
+	fig <- fig + theme(plot.title = element_text(size = 13, hjust = 0.5))
+	fig <- fig + theme(panel.grid = element_blank())
+	fig <- fig + theme(axis.line = element_line(colour = "black", linewidth = 0.3))
+	fig <- fig + theme(axis.ticks = element_line(colour = "black", linewidth = 0.3))
+	return(fig)
+}
+
+# Panels side by side, with one legend for the whole figure, at the bottom (patchwork)
+make_means_figure <- function(outcomes) {
+	panels <- list()
+	for (o in outcomes) {
+		panels[[o]] <- make_means_panel(o)
+	}
+	fig <- wrap_plots(panels, nrow = 1)
+	fig <- fig + plot_layout(guides = "collect")
+	fig <- fig & theme(legend.position = "bottom")
 	return(fig)
 }
 
 fig_how_much <- make_means_figure(c("mean_coauthors", "share_solo", "share_large_team"))
-save_figure(fig_how_much, "main_means_primary.pdf", out_dir, overleaf_dir, width = 8, height = 3.5)
+save_figure(fig_how_much, "main_means_primary.pdf", out_dir, overleaf_dir, width = 9, height = 3.8)
 
 fig_whom <- make_means_figure(c("share_coauthors_female", "share_coauthors_top10"))
-save_figure(fig_whom, "main_means_secondary.pdf", out_dir, overleaf_dir, width = 6, height = 3.5)
+save_figure(fig_whom, "main_means_secondary.pdf", out_dir, overleaf_dir, width = 7, height = 3.8)
 
 ## Table of the t-tests: difference (women minus men), p-value underneath in brackets
 
@@ -507,6 +536,30 @@ numbers <- add_number(numbers, "teamSizeCap", team_size_cap, "n")
 numbers <- add_number(numbers, "teamSizeCappedCount", sum(person_papers$n_authors > team_size_cap), "n")
 numbers <- add_number(numbers, "personPaperCount", nrow(person_papers), "n")
 numbers <- add_number(numbers, "largeTeamMin", large_team_min, "n")
+
+## Women-vs-men t-tests within each initial group (raw means figures)
+
+# Command names: gap + outcome + group, e.g. \gapTopCoauthRZ (size of the women-men gap,
+# without its sign, so the text states the direction in words) and \gapTopCoauthRZP (its
+# p-value). Shares in percentage points with one decimal; coauthors with two.
+test_names <- c(mean_coauthors = "Coauthors", share_solo = "Solo", share_large_team = "LargeTeam",
+	share_coauthors_female = "WomenCoauth", share_coauthors_top10 = "TopCoauth")
+group_names <- c("A--H" = "AH", "I--Q" = "IQ", "R--Z" = "RZ")
+
+numbers <- add_number(numbers, "genderTestCount", nrow(gender_tests), "n")
+for (i in seq_len(nrow(gender_tests))) {
+	name <- paste0("gap", test_names[[gender_tests$outcome[i]]], group_names[[gender_tests$group_label[i]]])
+	gap_fmt <- "dec1"
+	if (gender_tests$outcome[i] == "mean_coauthors") {
+		gap_fmt <- "dec2"
+	}
+	numbers <- add_number(numbers, name, abs(gender_tests$difference[i]), gap_fmt)
+	p_text <- sprintf("%.2f", gender_tests$p_value[i])
+	if (gender_tests$p_value[i] < 0.01) {
+		p_text <- "\\ensuremath{<}0.01"
+	}
+	numbers <- add_number(numbers, paste0(name, "P"), p_text, "text")
+}
 
 save_numbers(numbers, "main_numbers", out_dir, overleaf_dir)
 
