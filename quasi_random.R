@@ -1,0 +1,254 @@
+## ALL FILE PATHS IN SCRIPT ARE RELATIVE TO THIS SCRIPT'S FOLDER LOCATION
+## Checks, before any analysis of author order, that the surname initial is as good as
+## randomly assigned among the filtered seeds at the RePEc top-10 departments:
+##   1. Balance: within surname origin, the initial should be unrelated to gender and
+##      cohort (first-article year). Regression of the initial on both, with origin fixed
+##      effects, and a joint F-test.
+##   2. Origin: how much of the variation in initials surname origin explains (R-squared),
+##      which is why every main specification conditions on origin.
+## The third check, the given-name placebo, uses the author-order outcomes, so it is in the
+## main analysis script.
+## Input:  ../../data/author_controls_<tag>.csv (from author_controls.R)
+## Output: ../../output/quasi_random/qr_table_balance.csv and .tex (summary, main text),
+##         qr_table_regressions.csv and .tex (the full regressions, appendix),
+##         qr_numbers.tex (numbers for the text, as LaTeX commands)
+
+rm(list = ls())
+
+library(data.table)
+library(stringi)
+
+# make_row(), format_number(), save_table(), add_number(), save_numbers()
+source("helpers/table_settings.R")
+
+# Which sample: top10 (the 13 departments in the E&Y or RePEc top 10), top5 (earlier top-5 pull), or penn (Penn pilot)
+tag <- "top10"
+
+# Output folders. Tables also go to the Overleaf folder, if it exists.
+out_dir <- "../../output/quasi_random/"
+overleaf_dir <- "/Users/sgdodd/Library/CloudStorage/Dropbox-Penn/Stephanie Dodd/Apps/Overleaf/Stat 5200/final project/"
+
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+
+#####################################################
+# Pull in data
+#####################################################
+
+# Data output from author_controls.R: one row per seed
+controls <- fread(paste0("../../data/author_controls_", tag, ".csv"),
+	colClasses = c(scopus_author_id = "character"), na.strings = c("", "NA"))
+
+# Analysis sample: filtered seeds at the RePEc top-10 departments
+fs <- controls[repec_top10 == TRUE & filtered_seed == TRUE]
+
+
+#####################################################
+# Variables
+#####################################################
+
+# Surname initial, as in descriptives.R: first letter, accents removed, in capitals.
+# Position in the alphabet: A = 1, ..., Z = 26.
+fs[, surname_ascii := stri_trans_general(surname, "Latin-ASCII")]
+fs[, initial := substr(surname_ascii, 1, 1)]
+fs[, initial := toupper(initial)]
+fs[, initial_position := match(initial, LETTERS)]
+
+# Female: 1 for women, 0 for men, missing if gender is not coded
+fs[gender == "F", female := 1]
+fs[gender == "M", female := 0]
+
+# Cohort: decades since 2000, so the coefficient reads as letters per decade and the
+# constant is for someone whose first article came out in 2000
+fs[, cohort_decades := (first_article_year - 2000) / 10]
+
+# Surname origin as a factor, with Western Europe (the largest group) as the base
+origin_order <- c("western_europe", "eastern_europe", "hispanic", "north_africa_sw_asia",
+	"south_asia", "other_asia", "subsaharan_africa", "non_hispanic_latin_am", "west_indies",
+	"pacific", "north_american", "unknown")
+origin_names <- c("Western Europe", "Eastern Europe", "Hispanic", "North Africa and Southwest Asia",
+	"South Asia", "Other Asia", "Subsaharan Africa", "Non-Hispanic Latin America", "West Indies",
+	"Pacific", "North American", "Unknown")
+fs[, origin_factor := factor(origin, levels = origin_order)]
+
+# Groups nobody in the sample belongs to are left out
+fs[, origin_factor := droplevels(origin_factor)]
+
+
+#####################################################
+# 1. Balance on gender and cohort, within origin
+#####################################################
+
+# People with a coded gender
+coded <- fs[!is.na(female)]
+coded[, origin_factor := droplevels(origin_factor)]
+
+# Initial on gender and cohort, with origin fixed effects
+reg_balance <- lm(initial_position ~ female + cohort_decades + origin_factor, data = coded)
+coefs <- summary(reg_balance)$coefficients
+
+# Joint test of gender and cohort: compare with origin fixed effects alone
+reg_origin_coded <- lm(initial_position ~ origin_factor, data = coded)
+joint_test <- anova(reg_origin_coded, reg_balance)
+joint_f <- joint_test$F[2]
+joint_p <- joint_test$`Pr(>F)`[2]
+
+
+#####################################################
+# 2. How much of the initial surname origin explains
+#####################################################
+
+# All filtered seeds (origin is rated for everyone)
+reg_origin <- lm(initial_position ~ origin_factor, data = fs)
+origin_rsq <- summary(reg_origin)$r.squared
+
+# F-test of the origin fixed effects together
+origin_f <- summary(reg_origin)$fstatistic
+origin_p <- pf(origin_f["value"], origin_f["numdf"], origin_f["dendf"], lower.tail = FALSE)
+
+
+#####################################################
+# Table
+#####################################################
+
+# One column: the surname initial's position in the alphabet. Standard errors in
+# parentheses under each coefficient, so every cell is printed here, as text.
+column <- "Initial (A = 1)"
+
+# p-values: two decimals, or "<0.01". \ensuremath{<} prints a proper less-than sign both
+# in text and inside math ($p \originFP$), where $<$ would break.
+format_p <- function(p) {
+	if (p < 0.01) {
+		return("\\ensuremath{<}0.01")
+	}
+	return(sprintf("%.2f", p))
+}
+
+# Coefficients: two decimals, with a proper minus sign in LaTeX (not a hyphen), in text or math
+format_coef <- function(x) {
+	printed <- sprintf("%.2f", x)
+	printed <- sub("^-", "\\\\ensuremath{-}", printed)
+	return(printed)
+}
+
+balance_panel <- "Balance: initial on traits, origin fixed effects"
+table_qr <- data.table(panel = balance_panel, label = "Female", fmt = "text",
+	value = format_coef(coefs["female", "Estimate"]))
+table_qr <- rbind(table_qr, data.table(panel = balance_panel, label = "", fmt = "text",
+	value = sprintf("(%.2f)", coefs["female", "Std. Error"])))
+table_qr <- rbind(table_qr, data.table(panel = balance_panel, label = "First-article year (decades)", fmt = "text",
+	value = format_coef(coefs["cohort_decades", "Estimate"])))
+table_qr <- rbind(table_qr, data.table(panel = balance_panel, label = "", fmt = "text",
+	value = sprintf("(%.2f)", coefs["cohort_decades", "Std. Error"])))
+table_qr <- rbind(table_qr, data.table(panel = balance_panel, label = "Joint F-test p-value", fmt = "text",
+	value = format_p(joint_p)))
+table_qr <- rbind(table_qr, data.table(panel = balance_panel, label = "Filtered seeds", fmt = "text",
+	value = format_number(nrow(coded), "n")))
+
+origin_panel <- "Surname origin: initial on origin fixed effects"
+table_qr <- rbind(table_qr, data.table(panel = origin_panel, label = "$R^2$", fmt = "text",
+	value = sprintf("%.3f", origin_rsq)))
+table_qr <- rbind(table_qr, data.table(panel = origin_panel, label = "F-test p-value", fmt = "text",
+	value = format_p(origin_p)))
+table_qr <- rbind(table_qr, data.table(panel = origin_panel, label = "Filtered seeds", fmt = "text",
+	value = format_number(nrow(fs), "n")))
+
+setnames(table_qr, "value", column)
+
+save_table(table_qr, "qr_table_balance", out_dir, overleaf_dir)
+
+
+#####################################################
+# Appendix table: the full regressions
+#####################################################
+
+# Three columns: (1) origin only, all filtered seeds; (2) origin only, coded gender (the
+# baseline for the joint test); (3) adding gender and cohort. Column names "Top | Sub"
+# give a two-level header (helpers/table_settings.R).
+models <- list(reg_origin, reg_origin_coded, reg_balance)
+model_columns <- c("All filtered seeds | (1)", "Coded gender | (2)", "Coded gender | (3)")
+
+# The rows: every coefficient, then fit statistics
+terms <- c("female", "cohort_decades", paste0("origin_factor", levels(fs$origin_factor)[-1]), "(Intercept)")
+term_labels <- c("Female", "First-article year (decades since 2000)",
+	origin_names[match(levels(fs$origin_factor)[-1], origin_order)], "Constant")
+term_panels <- c("Gender and cohort", "Gender and cohort",
+	rep("Surname origin (relative to Western Europe)", nlevels(fs$origin_factor) - 1), "Constant")
+
+# Each term: one row with the coefficient, one row under it with the standard error in
+# parentheses. A term not in a model gets a dash.
+table_full <- data.table()
+for (i in seq_along(terms)) {
+	coef_row <- data.table(panel = term_panels[i], label = term_labels[i], fmt = "text")
+	se_row <- data.table(panel = term_panels[i], label = "", fmt = "text")
+	for (m in seq_along(models)) {
+		model_coefs <- summary(models[[m]])$coefficients
+		if (terms[i] %in% rownames(model_coefs)) {
+			coef_row[, (model_columns[m]) := format_coef(model_coefs[terms[i], "Estimate"])]
+			se_row[, (model_columns[m]) := sprintf("(%.2f)", model_coefs[terms[i], "Std. Error"])]
+		} else {
+			coef_row[, (model_columns[m]) := "--"]
+			se_row[, (model_columns[m]) := ""]
+		}
+	}
+	table_full <- rbind(table_full, coef_row, se_row)
+}
+
+## Fit statistics
+
+fit_panel <- "Fit"
+n_row <- data.table(panel = fit_panel, label = "Filtered seeds", fmt = "text")
+rsq_row <- data.table(panel = fit_panel, label = "$R^2$", fmt = "text")
+adj_rsq_row <- data.table(panel = fit_panel, label = "Adjusted $R^2$", fmt = "text")
+f_row <- data.table(panel = fit_panel, label = "F-test p-value, all terms", fmt = "text")
+joint_row <- data.table(panel = fit_panel, label = "F-test p-value, gender and cohort", fmt = "text")
+
+for (m in seq_along(models)) {
+	model_summary <- summary(models[[m]])
+	model_f <- model_summary$fstatistic
+	n_row[, (model_columns[m]) := format_number(nobs(models[[m]]), "n")]
+	rsq_row[, (model_columns[m]) := sprintf("%.3f", model_summary$r.squared)]
+	adj_rsq_row[, (model_columns[m]) := sprintf("%.3f", model_summary$adj.r.squared)]
+	f_row[, (model_columns[m]) := format_p(pf(model_f["value"], model_f["numdf"], model_f["dendf"], lower.tail = FALSE))]
+	joint_row[, (model_columns[m]) := "--"]
+}
+
+# The joint test of gender and cohort is column (3) against column (2)
+joint_row[, (model_columns[3]) := format_p(joint_p)]
+
+table_full <- rbind(table_full, n_row, rsq_row, adj_rsq_row, f_row, joint_row)
+
+save_table(table_full, "qr_table_regressions", out_dir, overleaf_dir,
+	title = "DV: Surname Initial Position")
+
+
+#####################################################
+# Numbers for the text (qr_numbers.tex)
+#####################################################
+
+# Each number becomes a LaTeX command, e.g. \balanceJointP. In the document,
+# \input{qr_numbers.tex} next to desc_numbers.tex.
+numbers <- data.table(name = character(), value = character())
+
+## Balance
+
+numbers <- add_number(numbers, "balanceCount", nrow(coded), "n")
+numbers <- add_number(numbers, "balanceFemaleCoef", format_coef(coefs["female", "Estimate"]), "text")
+numbers <- add_number(numbers, "balanceFemaleSe", coefs["female", "Std. Error"], "dec2")
+numbers <- add_number(numbers, "balanceFemaleP", coefs["female", "Pr(>|t|)"], "dec2")
+numbers <- add_number(numbers, "balanceCohortCoef", format_coef(coefs["cohort_decades", "Estimate"]), "text")
+numbers <- add_number(numbers, "balanceCohortSe", coefs["cohort_decades", "Std. Error"], "dec2")
+numbers <- add_number(numbers, "balanceCohortP", coefs["cohort_decades", "Pr(>|t|)"], "dec2")
+numbers <- add_number(numbers, "balanceJointF", joint_f, "dec2")
+numbers <- add_number(numbers, "balanceJointP", format_p(joint_p), "text")
+
+## Origin
+
+numbers <- add_number(numbers, "originRsqPct", origin_rsq, "pct")
+numbers <- add_number(numbers, "originFP", format_p(origin_p), "text")
+numbers <- add_number(numbers, "originGroupCount", uniqueN(fs$origin), "n")
+
+save_numbers(numbers, "qr_numbers", out_dir, overleaf_dir)
+
+print(table_qr)
+print(numbers)

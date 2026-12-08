@@ -89,7 +89,9 @@ escape_latex <- function(text) {
 # Writes the table as a LaTeX tabular (needs \usepackage{booktabs}): panel names as
 # italic headers, rows indented under them. Columns named "Top | Sub" (e.g.
 # "1990-1999 | Women") get a two-level header: "Top" spans its subcolumns.
-write_latex_table <- function(table, file_path) {
+# Optional title: one more header row above everything, in italics, centered over all the
+# value columns (e.g. the dependent variable of a regression table).
+write_latex_table <- function(table, file_path, title = NULL) {
 	printed <- format_table(table)
 	value_cols <- setdiff(names(printed), c("panel", "label"))
 	n_cols <- length(value_cols) + 1
@@ -97,11 +99,17 @@ write_latex_table <- function(table, file_path) {
 	lines <- paste0("\\begin{tabular}{l", strrep("r", length(value_cols)), "}")
 	lines <- c(lines, "\\toprule")
 
+	if (!is.null(title)) {
+		lines <- c(lines, paste0(" & \\multicolumn{", length(value_cols), "}{c}{\\textit{", title, "}} \\\\"))
+		lines <- c(lines, paste0("\\cmidrule(lr){2-", n_cols, "}"))
+	}
+
 	if (all(grepl(" | ", value_cols, fixed = TRUE))) {
 		# Two-level header: top names spanning runs of subcolumns, a rule under each, then
 		# the subcolumn names
-		tops <- sub(" | .*", "", value_cols)
-		subs <- sub(".* | ", "", value_cols)
+		name_parts <- strsplit(value_cols, " | ", fixed = TRUE)
+		tops <- sapply(name_parts, function(parts) parts[1])
+		subs <- sapply(name_parts, function(parts) parts[2])
 		runs <- rle(tops)
 		run_ends <- cumsum(runs$lengths)
 		run_starts <- run_ends - runs$lengths + 1
@@ -131,12 +139,12 @@ write_latex_table <- function(table, file_path) {
 }
 
 # Saves the table as CSV (numbers printed) and LaTeX, to the output folder and to the
-# Overleaf folder if it exists
-save_table <- function(table, file_name, out_dir, overleaf_dir) {
+# Overleaf folder if it exists. Optional title: see write_latex_table().
+save_table <- function(table, file_name, out_dir, overleaf_dir, title = NULL) {
 	fwrite(format_table(table), paste0(out_dir, file_name, ".csv"))
-	write_latex_table(table, paste0(out_dir, file_name, ".tex"))
+	write_latex_table(table, paste0(out_dir, file_name, ".tex"), title)
 	if (dir.exists(overleaf_dir)) {
-		write_latex_table(table, paste0(overleaf_dir, file_name, ".tex"))
+		write_latex_table(table, paste0(overleaf_dir, file_name, ".tex"), title)
 	}
 }
 

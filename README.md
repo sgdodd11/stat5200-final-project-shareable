@@ -28,6 +28,7 @@ https://doi.org/10.7910/DVN/MSEGSJ), cloned from WIPO's repository into `../../d
 | 3 | `author_controls.R` | Builds the one-row-per-seed file: career history, filtered-seed flag, PhD year and tenure proxies, surname origin |
 | 4 | `name_origin_rater_prompt.md` | Fixed instructions for the three surname-origin raters (Claude Opus, Sonnet, Haiku), who rate the names `author_controls.R` writes out |
 | 5 | `descriptives.R` | Descriptive tables and figures for the final data (no collaboration patterns) |
+| 6 | `quasi_random.R` | Checks that the surname initial is as good as random: balance on gender and cohort within surname origin, and how much origin explains the initial |
 
 Step 3 writes the list of names to rate (`../../data/name_origin/<tag>/names_<tag>.csv`) and
 reads the three raters' files from the same folder to take the majority vote. It prints a
