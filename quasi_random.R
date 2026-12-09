@@ -6,8 +6,8 @@
 ##      effects, and a joint F-test.
 ##   2. Origin: how much of the variation in initials surname origin explains (R-squared),
 ##      which is why every main specification conditions on origin.
-## The third check, the given-name placebo, uses the author-order outcomes, so it is in the
-## main analysis script.
+## Heteroskedasticity-robust (HC1) standard errors and Wald F-tests throughout, as in the
+## main analysis.
 ## Input:  ../../data/author_controls_<tag>.csv (from author_controls.R)
 ## Output: ../../output/quasi_random/qr_table_balance.csv and .tex (summary, main text),
 ##         qr_table_regressions.csv and .tex (the full regressions, appendix),
@@ -20,6 +20,9 @@ library(stringi)
 
 # make_row(), format_number(), save_table(), add_number(), save_numbers()
 source("helpers/table_settings.R")
+
+# robust_coefs(), robust_wald() (HC1)
+source("helpers/regression_settings.R")
 
 # Which sample: top10 (the 13 departments in the E&Y or RePEc top 10), top5 (earlier top-5 pull), or penn (Penn pilot)
 tag <- "top10"
@@ -85,24 +88,24 @@ coded[, origin_factor := droplevels(origin_factor)]
 
 # Initial on gender and cohort, with origin fixed effects
 reg_balance <- lm(initial_position ~ female + cohort_decades + origin_factor, data = coded)
-coefs <- summary(reg_balance)$coefficients
+coefs <- robust_coefs(reg_balance)
 
-# Joint test of gender and cohort: compare with origin fixed effects alone
+# Joint test of gender and cohort (robust Wald F)
+joint_test <- robust_wald(reg_balance, c("female", "cohort_decades"))
+joint_f <- joint_test$f
+joint_p <- joint_test$p
+
+# Origin fixed effects alone, same people (column 2 of the appendix table)
 reg_origin_coded <- lm(initial_position ~ origin_factor, data = coded)
-joint_test <- anova(reg_origin_coded, reg_balance)
-joint_f <- joint_test$F[2]
-joint_p <- joint_test$`Pr(>F)`[2]
 
 ## Robustness: department fixed effects
 
 # Absorb any difference in initials across departments (e.g. from different hiring pools)
 reg_balance_dept <- lm(initial_position ~ female + cohort_decades + origin_factor + factor(home_university), data = coded)
-coefs_dept <- summary(reg_balance_dept)$coefficients
+coefs_dept <- robust_coefs(reg_balance_dept)
 
 # Joint test of gender and cohort, with both sets of fixed effects
-reg_origin_dept <- lm(initial_position ~ origin_factor + factor(home_university), data = coded)
-joint_test_dept <- anova(reg_origin_dept, reg_balance_dept)
-joint_p_dept <- joint_test_dept$`Pr(>F)`[2]
+joint_p_dept <- robust_wald(reg_balance_dept, c("female", "cohort_decades"))$p
 
 
 #####################################################
@@ -113,9 +116,9 @@ joint_p_dept <- joint_test_dept$`Pr(>F)`[2]
 reg_origin <- lm(initial_position ~ origin_factor, data = fs)
 origin_rsq <- summary(reg_origin)$r.squared
 
-# F-test of the origin fixed effects together
-origin_f <- summary(reg_origin)$fstatistic
-origin_p <- pf(origin_f["value"], origin_f["numdf"], origin_f["dendf"], lower.tail = FALSE)
+# Robust F-test of the origin fixed effects together
+origin_terms <- grep("^origin_factor", names(coef(reg_origin)), value = TRUE)
+origin_p <- robust_wald(reg_origin, origin_terms)$p
 
 
 #####################################################
@@ -144,11 +147,11 @@ format_coef <- function(x) {
 
 balance_panel <- "Balance: initial on traits, origin fixed effects"
 table_qr <- data.table(panel = balance_panel, label = "Female", fmt = "text",
-	value = format_coef(coefs["female", "Estimate"]))
+	value = paste0(format_coef(coefs["female", "Estimate"]), stars(coefs["female", "Pr(>|t|)"])))
 table_qr <- rbind(table_qr, data.table(panel = balance_panel, label = "", fmt = "text",
 	value = sprintf("(%.2f)", coefs["female", "Std. Error"])))
 table_qr <- rbind(table_qr, data.table(panel = balance_panel, label = "First-article year (decades)", fmt = "text",
-	value = format_coef(coefs["cohort_decades", "Estimate"])))
+	value = paste0(format_coef(coefs["cohort_decades", "Estimate"]), stars(coefs["cohort_decades", "Pr(>|t|)"]))))
 table_qr <- rbind(table_qr, data.table(panel = balance_panel, label = "", fmt = "text",
 	value = sprintf("(%.2f)", coefs["cohort_decades", "Std. Error"])))
 table_qr <- rbind(table_qr, data.table(panel = balance_panel, label = "Joint F-test p-value", fmt = "text",
@@ -194,10 +197,16 @@ for (i in seq_along(terms)) {
 	coef_row <- data.table(panel = term_panels[i], label = term_labels[i], fmt = "text")
 	se_row <- data.table(panel = term_panels[i], label = "", fmt = "text")
 	for (m in seq_along(models)) {
-		model_coefs <- summary(models[[m]])$coefficients
+		model_coefs <- robust_coefs(models[[m]])
 		if (terms[i] %in% rownames(model_coefs)) {
-			coef_row[, (model_columns[m]) := format_coef(model_coefs[terms[i], "Estimate"])]
-			se_row[, (model_columns[m]) := sprintf("(%.2f)", model_coefs[terms[i], "Std. Error"])]
+			coef_row[, (model_columns[m]) := paste0(format_coef(model_coefs[terms[i], "Estimate"]),
+				stars(model_coefs[terms[i], "Pr(>|t|)"]))]
+			# A group with one person has no standard error (see helpers/regression_settings.R)
+			se_text <- "--"
+			if (!is.na(model_coefs[terms[i], "Std. Error"])) {
+				se_text <- sprintf("(%.2f)", model_coefs[terms[i], "Std. Error"])
+			}
+			se_row[, (model_columns[m]) := se_text]
 		} else {
 			coef_row[, (model_columns[m]) := "--"]
 			se_row[, (model_columns[m]) := ""]
@@ -226,23 +235,22 @@ joint_row <- data.table(panel = fit_panel, label = "F-test p-value, gender and c
 
 for (m in seq_along(models)) {
 	model_summary <- summary(models[[m]])
-	model_f <- model_summary$fstatistic
+	all_terms <- setdiff(names(coef(models[[m]])), "(Intercept)")
 	n_row[, (model_columns[m]) := format_number(nobs(models[[m]]), "n")]
 	rsq_row[, (model_columns[m]) := sprintf("%.3f", model_summary$r.squared)]
 	adj_rsq_row[, (model_columns[m]) := sprintf("%.3f", model_summary$adj.r.squared)]
-	f_row[, (model_columns[m]) := format_p(pf(model_f["value"], model_f["numdf"], model_f["dendf"], lower.tail = FALSE))]
+	f_row[, (model_columns[m]) := format_p(robust_wald(models[[m]], all_terms)$p)]
 	joint_row[, (model_columns[m]) := "--"]
 }
 
-# The joint test of gender and cohort: column (3) against column (2), and column (4)
-# against the same regression without gender and cohort
+# The joint test of gender and cohort, in columns (3) and (4)
 joint_row[, (model_columns[3]) := format_p(joint_p)]
 joint_row[, (model_columns[4]) := format_p(joint_p_dept)]
 
 table_full <- rbind(table_full, n_row, rsq_row, adj_rsq_row, f_row, joint_row)
 
 save_table(table_full, "qr_table_regressions", out_dir, overleaf_dir,
-	title = "DV: Surname Initial Position")
+	title = "DV: Surname Initial Position", align = "c")
 
 
 #####################################################
@@ -266,7 +274,9 @@ numbers <- add_number(numbers, "balanceJointF", joint_f, "dec2")
 numbers <- add_number(numbers, "balanceJointP", format_p(joint_p), "text")
 
 # 95% confidence intervals: which differences the data rule out
-intervals <- confint(reg_balance, level = 0.95)
+t_crit <- qt(0.975, reg_balance$df.residual)
+intervals <- cbind(coefs[, "Estimate"] - t_crit * coefs[, "Std. Error"],
+	coefs[, "Estimate"] + t_crit * coefs[, "Std. Error"])
 numbers <- add_number(numbers, "balanceFemaleLow", format_coef(intervals["female", 1]), "text")
 numbers <- add_number(numbers, "balanceFemaleHigh", format_coef(intervals["female", 2]), "text")
 numbers <- add_number(numbers, "balanceCohortLow", format_coef(intervals["cohort_decades", 1]), "text")

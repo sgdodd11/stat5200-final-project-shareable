@@ -9,6 +9,9 @@
 ##   Primary outcomes, whom people collaborate with (multi-author papers only):
 ##     share of coauthors who are women, share of coauthors at a RePEc top-10 university
 ##     when the paper was published
+##   Byline position (multi-author papers only), for the first stage of the
+##     instrumental-variables strategy, not an outcome: average relative position,
+##     0 = first, 100 = last
 ##   Secondary outcomes (multi-author papers only):
 ##     intentional alphabetical ordering (Waltman 2012), how often the person is listed first
 ##     when alphabetical order would not put them first (1 = as often as a random order),
@@ -23,7 +26,9 @@
 ##         main_means_primary.pdf, main_means_secondary.pdf (outcome means by initial group and gender, with 95% CIs
 ##           and women-vs-men t-tests), main_table_gender_tests.csv and .tex (the t-tests)
 ##         main_table_primary.csv and .tex, main_table_secondary.csv and .tex (regressions)
+##         main_table_first_stage.csv and .tex (first stage of the instrumental-variables strategy)
 ##         main_numbers.tex (numbers for the text, as LaTeX commands)
+##         ../../data/analysis_people_<tag>.csv (one row per person with every outcome, for robustness.R)
 
 rm(list = ls())
 
@@ -32,6 +37,9 @@ library(stringi)
 
 # make_row(), save_table(), add_number(), save_numbers()
 source("helpers/table_settings.R")
+
+# robust_vcov(), format_coef(), format_p()
+source("helpers/regression_settings.R")
 
 # Font (Latin Modern), colors, theme, and save_figure()
 source("helpers/plot_settings.R")
@@ -238,6 +246,29 @@ people <- merge(people, whom, by = "scopus_author_id", all.x = TRUE)
 
 
 #####################################################
+# Byline position (instrumental-variables first stage, not an outcome)
+#####################################################
+
+# Under the alphabetical norm a later initial puts a person later in the byline almost
+# mechanically, so position is not an outcome here; it is the endogenous variable of the
+# instrumental-variables strategy at the bottom of the script.
+
+# Relative byline position on each multi-author paper: (position - 1) / (n - 1), so 0 is
+# first and 1 is last at any team size (raw position would rise with team size). Averaged
+# over the person's multi-author papers, each paper counted once.
+own_positions <- merge(person_papers[n_authors > 1, .(eid, scopus_author_id, n_authors)],
+	auth[, .(eid, scopus_author_id, own_seq = as.integer(author_seq))],
+	by = c("eid", "scopus_author_id"))
+own_positions <- unique(own_positions, by = c("eid", "scopus_author_id"))
+own_positions[, relative_position := (own_seq - 1) / (n_authors - 1)]
+
+where_listed <- own_positions[!is.na(relative_position), .(byline_position = mean(relative_position)),
+	by = scopus_author_id]
+
+people <- merge(people, where_listed, by = "scopus_author_id", all.x = TRUE)
+
+
+#####################################################
 # Secondary outcomes: author order and partner choice
 #####################################################
 
@@ -388,13 +419,6 @@ save_table(table_means, "main_table_means", out_dir, overleaf_dir)
 # Raw means (no controls), with 95% confidence intervals, and a Welch t-test of women vs
 # men within each initial group. Shares in percent.
 
-# Estimates: three decimals, with a proper minus sign in LaTeX, in text or math
-format_coef <- function(x) {
-	printed <- sprintf("%.3f", x)
-	printed <- sub("^-", "\\\\ensuremath{-}", printed)
-	return(printed)
-}
-
 # One row per person per outcome
 figure_outcomes <- c("mean_coauthors", "share_solo", "share_large_team",
 	"share_coauthors_female", "share_coauthors_top10")
@@ -509,7 +533,7 @@ for (j in seq_along(figure_outcomes)) {
 	p_row <- data.table(panel = "Women minus men", label = "", fmt = "text")
 	for (d in c("A--H", "I--Q", "R--Z")) {
 		one <- gender_tests[outcome == figure_outcomes[j] & group_label == d]
-		estimate_row[, (d) := format_coef(one$difference)]
+		estimate_row[, (d) := paste0(format_coef(one$difference), stars(one$p_value))]
 		p_row[, (d) := sprintf("[%.2f]", one$p_value)]
 	}
 	table_tests <- rbind(table_tests, estimate_row, p_row)
@@ -525,31 +549,23 @@ print(gender_tests[, .(outcome, group_label, difference, p_value)], digits = 3)
 # Y = a + b initial + g female + d (female x initial) + origin FE + cohort FE, for people
 # with a coded gender. b is the effect of one letter later for men, b + d for women.
 
-# Shares in percentage points, so coefficients read as points per letter
+# Shares (and byline position) in percentage points, so coefficients read as points per letter
+people[, byline_position_pp := 100 * byline_position]
 people[, share_solo_pp := 100 * share_solo]
 people[, share_large_team_pp := 100 * share_large_team]
 people[, share_coauthors_female_pp := 100 * share_coauthors_female]
 people[, share_coauthors_top10_pp := 100 * share_coauthors_top10]
 
-# Heteroskedasticity-robust (HC1) variance matrix of a regression's coefficients
-robust_vcov <- function(reg) {
-	X <- model.matrix(reg)
-	u <- residuals(reg)
-	n <- nrow(X)
-	k <- ncol(X)
-	bread <- solve(crossprod(X))
-	meat <- crossprod(X * u)
-	vcov_hc1 <- bread %*% meat %*% bread * n / (n - k)
-	return(vcov_hc1)
-}
+# Heteroskedasticity-robust (HC1) standard errors: robust_vcov() in helpers/regression_settings.R
 
 # Results tables (primary outcomes, secondary outcomes): one column per outcome. Every
 # regression has the same rows, so each covariate is one line across the table. Standard
 # errors in the row under each estimate.
 row_labels <- c("Initial: men", "", "Initial: women", "", "Female $\\times$ initial", "",
 	"Female (at M)", "", "Origin fixed effects", "Cohort fixed effects",
-	"Mean of outcome", "Filtered seeds", "$R^2$")
-row_panels <- c(rep("Coefficients", 8), rep("Specification", 2), rep("Fit", 3))
+	"Mean of outcome", "$R^2$", "$N$")
+# Unlabeled panels (see table_settings.R): coefficients, then a rule, then the rest
+row_panels <- c(rep("_coefficients", 8), rep("_fit", 5))
 table_rows <- data.table(panel = row_panels, label = row_labels, fmt = "text")
 
 # One outcome's regression: its column of the table, and its estimates for the numbers in
@@ -575,29 +591,23 @@ estimate_outcome <- function(y) {
 	ses <- c(sqrt(V["initial_centered", "initial_centered"]), se_women,
 		sqrt(V["initial_centered:female", "initial_centered:female"]), sqrt(V["female", "female"]))
 
-	cells <- c()
-	for (e in seq_along(estimates)) {
-		cells <- c(cells, format_coef(estimates[e]), sprintf("(%.3f)", ses[e]))
-	}
-	cells <- c(cells, "Yes", "Yes", sub("^-", "\\\\ensuremath{-}", sprintf("%.2f", mean(data_y[[y]]))),
-		format_number(nrow(data_y), "n"), sprintf("%.3f", summary(reg)$r.squared))
-
 	# p-values and 95% confidence intervals from the t distribution with the regression's
 	# residual degrees of freedom
 	df_resid <- reg$df.residual
 	p_values <- 2 * pt(-abs(estimates / ses), df_resid)
 	t_crit <- qt(0.975, df_resid)
 
-	# Joint test that the initial has no effect for men or women (initial and interaction
-	# both zero), robust Wald F. With intentional ordering as the outcome, this is the
-	# first-stage F of the instrumental-variables strategy.
-	initial_terms <- c("initial_centered", "initial_centered:female")
-	b_initial <- b[initial_terms]
-	joint_f <- as.numeric(t(b_initial) %*% solve(V[initial_terms, initial_terms]) %*% b_initial) / 2
+	# Table cells: each estimate with its significance stars, the SE underneath
+	cells <- c()
+	for (e in seq_along(estimates)) {
+		cells <- c(cells, paste0(format_coef(estimates[e]), stars(p_values[e])), sprintf("(%.3f)", ses[e]))
+	}
+	cells <- c(cells, "Yes", "Yes", sub("^-", "\\\\ensuremath{-}", sprintf("%.2f", mean(data_y[[y]]))),
+		sprintf("%.3f", summary(reg)$r.squared), format_number(nrow(data_y), "n"))
 
 	estimates_kept <- data.table(outcome = y, term = c("men", "women", "interaction", "female"),
 		estimate = estimates, se = ses, p = p_values, low = estimates - t_crit * ses,
-		high = estimates + t_crit * ses, n = nrow(data_y), joint_f = joint_f)
+		high = estimates + t_crit * ses, n = nrow(data_y))
 
 	return(list(cells = cells, estimates = estimates_kept))
 }
@@ -620,7 +630,7 @@ for (j in seq_along(primary_outcomes)) {
 	results <- rbind(results, one$estimates)
 }
 
-save_table(table_primary, "main_table_primary", out_dir, overleaf_dir, align = "c")
+save_table(table_primary, "main_table_primary", out_dir, overleaf_dir, align = "c", column_numbers = TRUE)
 
 ## Secondary outcomes
 
@@ -635,8 +645,16 @@ for (j in seq_along(secondary_outcomes)) {
 	results <- rbind(results, one$estimates)
 }
 
-save_table(table_secondary, "main_table_secondary", out_dir, overleaf_dir, align = "c")
+save_table(table_secondary, "main_table_secondary", out_dir, overleaf_dir, align = "c", column_numbers = TRUE)
 print(results, digits = 3)
+
+
+#####################################################
+# Save the person-level data (for robustness.R)
+#####################################################
+
+# One row per filtered seed: controls, every outcome, and the number of papers
+fwrite(people, paste0("../../data/analysis_people_", tag, ".csv"))
 
 
 #####################################################
@@ -680,14 +698,6 @@ for (i in seq_len(nrow(gender_tests))) {
 
 ## Regressions (main_table_primary, main_table_secondary)
 
-# p-values: two decimals, or "<0.01"
-format_p <- function(p) {
-	if (p < 0.01) {
-		return("\\ensuremath{<}0.01")
-	}
-	return(sprintf("%.2f", p))
-}
-
 # Command names: reg + outcome + term + statistic, e.g. \regAlphMenCoef, \regAlphMenSe,
 # \regAlphMenP, \regAlphMenLow and \regAlphMenHigh (95% confidence interval). Same three
 # decimals as the tables. Terms: Men, Women (the initial's effect), Inter (female x
@@ -695,7 +705,7 @@ format_p <- function(p) {
 # Plus the change from A to Z (25 letters) for men and women, with its 95% confidence
 # interval: \regAlphMenAtoZ, \regAlphMenAtoZLow, \regAlphMenAtoZHigh. One decimal (two for
 # coauthors per paper and listed first).
-reg_names <- c(mean_coauthors = "Coauthors", share_solo_pp = "Solo", share_large_team_pp = "LargeTeam",
+reg_names <- c(byline_position_pp = "Position", mean_coauthors = "Coauthors", share_solo_pp = "Solo", share_large_team_pp = "LargeTeam",
 	share_coauthors_female_pp = "WomenCoauth", share_coauthors_top10_pp = "TopCoauth",
 	intentional_alph_pp = "Alph", first_when_not_alph_first = "First",
 	excess_later_coauthors_pp = "Later")
@@ -723,20 +733,8 @@ for (i in seq_len(nrow(results))) {
 	}
 }
 
-## First stage of the instrumental-variables strategy
-
-# Endogenous variable: intentional alphabetical ordering; instrument: the initial. The
-# first-stage F for men is the squared robust t-statistic of the initial; for women, of
-# the initial's effect for women; jointly, the robust Wald F on both initial terms.
-first_stage <- results[outcome == "intentional_alph_pp"]
-numbers <- add_number(numbers, "ivFirstStageFMen",
-	(first_stage[term == "men", estimate] / first_stage[term == "men", se])^2, "dec1")
-numbers <- add_number(numbers, "ivFirstStageFWomen",
-	(first_stage[term == "women", estimate] / first_stage[term == "women", se])^2, "dec1")
-numbers <- add_number(numbers, "ivFirstStageFJoint", first_stage$joint_f[1], "dec1")
-numbers <- add_number(numbers, "ivWeakThreshold", 10, "int")
-
-save_numbers(numbers, "main_numbers", out_dir, overleaf_dir)
+# The instrumental-variables numbers are added at the bottom of the script, which saves
+# main_numbers.tex
 
 
 #####################################################
@@ -754,3 +752,198 @@ check <- people[!is.na(female), lapply(.SD, mean, na.rm = TRUE),
 	by = .(female, initial_group3), .SDcols = outcomes]
 setorder(check, female, initial_group3)
 print(check, digits = 3)
+
+
+#####################################################
+# Instrumental variables: first stage
+#####################################################
+
+# The planned strategy: the surname initial instruments average byline position, which
+# then explains career outcomes (e.g. tenure). Only the first stage is estimated, to check
+# relevance; the second stage is not run. Separately for men and women:
+#   position = pi initial + origin FE + cohort FE, HC1 standard errors
+# With one instrument, the first-stage F is the squared robust t-statistic of pi.
+
+# Conventional threshold for a weak instrument (Staiger and Stock 1997)
+weak_f_threshold <- 10
+
+first_stage <- data.table()
+for (g in c("men", "women")) {
+	data_g <- people[female == as.integer(g == "women") & !is.na(byline_position_pp)]
+	reg <- lm(byline_position_pp ~ initial_centered + origin_factor + factor(cohort_decade), data = data_g)
+	V <- robust_vcov(reg)
+	estimate <- coef(reg)[["initial_centered"]]
+	se <- sqrt(V["initial_centered", "initial_centered"])
+	p_value <- 2 * pt(-abs(estimate / se), reg$df.residual)
+	first_stage <- rbind(first_stage, data.table(gender = g, estimate = estimate, se = se,
+		p = p_value, f_stat = (estimate / se)^2, mean_position = mean(data_g$byline_position_pp),
+		r_squared = summary(reg)$r.squared, n = nrow(data_g)))
+}
+print(first_stage, digits = 3)
+
+## Table: a column for men and one for women, laid out like the main results tables
+
+first_stage_labels <- c("Initial", "", "Origin fixed effects", "Cohort fixed effects",
+	"Mean of position", "First-stage $F$", "$R^2$", "$N$")
+first_stage_panels <- c(rep("_coefficients", 2), rep("_fit", 6))
+table_first_stage <- data.table(panel = first_stage_panels, label = first_stage_labels, fmt = "text")
+for (g in c("men", "women")) {
+	r <- first_stage[gender == g]
+	table_first_stage[, (ifelse(g == "men", "Men", "Women")) := c(
+		paste0(format_coef(r$estimate), stars(r$p)), sprintf("(%.3f)", r$se), "Yes", "Yes",
+		sprintf("%.2f", r$mean_position), sprintf("%.2f", r$f_stat), sprintf("%.3f", r$r_squared),
+		format_number(r$n, "n"))]
+}
+save_table(table_first_stage, "main_table_first_stage", out_dir, overleaf_dir,
+	title = "DV: Average Byline \\\\ Position (0--100)", align = "c", column_numbers = TRUE)
+
+## Numbers for the text
+
+# Command names: ivFirstStage + statistic + gender, e.g. \ivFirstStageCoefMen (points per
+# letter), \ivFirstStageSeMen, \ivFirstStagePMen, \ivFirstStageAtoZMen (the change from A to
+# Z, 25 letters), \ivFirstStageFMen, \ivFirstStageMeanMen (mean position), \ivFirstStageCountMen
+# (N); plus the two thresholds
+gender_names <- c(men = "Men", women = "Women")
+for (i in seq_len(nrow(first_stage))) {
+	g <- gender_names[[first_stage$gender[i]]]
+	numbers <- add_number(numbers, paste0("ivFirstStageCoef", g), format_coef(first_stage$estimate[i]), "text")
+	numbers <- add_number(numbers, paste0("ivFirstStageSe", g), sprintf("%.3f", first_stage$se[i]), "text")
+	numbers <- add_number(numbers, paste0("ivFirstStageP", g), format_p(first_stage$p[i]), "text")
+	numbers <- add_number(numbers, paste0("ivFirstStageAtoZ", g), letters_a_to_z * first_stage$estimate[i], "dec1")
+	numbers <- add_number(numbers, paste0("ivFirstStageF", g), first_stage$f_stat[i], "dec1")
+	numbers <- add_number(numbers, paste0("ivFirstStageMean", g), first_stage$mean_position[i], "dec1")
+	numbers <- add_number(numbers, paste0("ivFirstStageCount", g), first_stage$n[i], "n")
+}
+
+# Thresholds: the conventional rule of thumb (Staiger and Stock 1997), and the first-stage F
+# needed for a valid 5% t-test with one instrument (Lee et al. 2022)
+numbers <- add_number(numbers, "ivWeakThreshold", weak_f_threshold, "int")
+numbers <- add_number(numbers, "ivTfThreshold", 104.7, "dec1")
+
+
+#####################################################
+# Instrumental variables: second stage
+#####################################################
+
+# Outcome: left the first job 5 to 8 years after starting it (tenure_denial_inferred from
+# author_controls.R), a proxy for being denied tenure. Not tenure itself: the tenure
+# variable there is set by years since the PhD, and everyone in the sample reached a top-10
+# department. In percentage points, so coefficients read as points per point of position.
+people[, left_first_job_pp := 100 * as.integer(tenure_denial_inferred)]
+
+# The window, as set in author_controls.R
+departure_min <- 5
+departure_max <- 8
+
+# Shared right-hand side: origin and cohort fixed effects, as in the first stage
+iv_controls <- "origin_factor + factor(cohort_decade)"
+
+# Separately for men and women, on people with both position and the outcome:
+#   OLS:           outcome on position
+#   reduced form:  outcome on the initial
+#   2SLS:          outcome on position, instrumented by the initial
+# HC1 standard errors throughout
+second_stage <- data.table()
+for (g in c("men", "women")) {
+	data_g <- people[female == as.integer(g == "women") & !is.na(byline_position_pp) & !is.na(left_first_job_pp)]
+
+	reg_ols <- lm(as.formula(paste("left_first_job_pp ~ byline_position_pp +", iv_controls)), data = data_g)
+	ols <- robust_coefs(reg_ols)["byline_position_pp", ]
+
+	reg_reduced <- lm(as.formula(paste("left_first_job_pp ~ initial_centered +", iv_controls)), data = data_g)
+	reduced <- robust_coefs(reg_reduced)["initial_centered", ]
+
+	reg_first <- lm(as.formula(paste("byline_position_pp ~ initial_centered +", iv_controls)), data = data_g)
+	first <- robust_coefs(reg_first)["initial_centered", ]
+
+	iv <- iv_2sls(data_g, "left_first_job_pp", "byline_position_pp", "initial_centered", iv_controls)
+
+	second_stage <- rbind(second_stage, data.table(gender = g,
+		ols = ols["Estimate"], ols_se = ols["Std. Error"], ols_p = ols["Pr(>|t|)"],
+		reduced = reduced["Estimate"], reduced_se = reduced["Std. Error"], reduced_p = reduced["Pr(>|t|)"],
+		iv = iv$estimate, iv_se = iv$se, iv_p = iv$p, iv_df = iv$df,
+		first_f = (first["Estimate"] / first["Std. Error"])^2,
+		mean_outcome = mean(data_g$left_first_job_pp), n = nrow(data_g)))
+}
+print(second_stage, digits = 3)
+
+## Table: a column per model, (1) 2SLS, (2) OLS, (3) reduced form; men and women in rows
+
+# Model names over column numbers; what each model regresses on is in the table notes
+second_columns <- c("2SLS | (1)", "OLS | (2)", "Reduced form | (3)")
+men <- second_stage[gender == "men"]
+women <- second_stage[gender == "women"]
+
+# One row per gender: each model's estimate with stars, and the SEs underneath
+model_cells <- function(r) {
+	estimates <- c(paste0(format_coef(r$iv), stars(r$iv_p)), paste0(format_coef(r$ols), stars(r$ols_p)),
+		paste0(format_coef(r$reduced), stars(r$reduced_p)))
+	ses <- c(sprintf("(%.3f)", r$iv_se), sprintf("(%.3f)", r$ols_se), sprintf("(%.3f)", r$reduced_se))
+	return(list(estimates = estimates, ses = ses))
+}
+cells_men <- model_cells(men)
+cells_women <- model_cells(women)
+
+# Rows that are the same in every model
+same <- function(x) {
+	return(rep(x, 3))
+}
+
+second_rows <- list(
+	list("_coefficients", "Men", cells_men$estimates),
+	list("_coefficients", "", cells_men$ses),
+	list("_coefficients", "Women", cells_women$estimates),
+	list("_coefficients", "", cells_women$ses),
+	list("_fit", "Origin fixed effects", same("Yes")),
+	list("_fit", "Cohort fixed effects", same("Yes")),
+	list("_fit", "Mean of outcome, men", same(sprintf("%.2f", men$mean_outcome))),
+	list("_fit", "Mean of outcome, women", same(sprintf("%.2f", women$mean_outcome))),
+	list("_fit", "First-stage $F$, men", c(sprintf("%.2f", men$first_f), "", "")),
+	list("_fit", "First-stage $F$, women", c(sprintf("%.2f", women$first_f), "", "")),
+	list("_fit", "$N$, men", same(format_number(men$n, "n"))),
+	list("_fit", "$N$, women", same(format_number(women$n, "n"))))
+
+table_second_stage <- data.table()
+for (row in second_rows) {
+	one <- data.table(panel = row[[1]], label = row[[2]], fmt = "text")
+	for (j in seq_along(second_columns)) {
+		one[, (second_columns[j]) := row[[3]][j]]
+	}
+	table_second_stage <- rbind(table_second_stage, one)
+}
+save_table(table_second_stage, "main_table_second_stage", out_dir, overleaf_dir,
+	title = "DV: Left First Job Within \\\\ Tenure Window (\\%)", align = "c", top_rules = FALSE)
+
+## Numbers for the text
+
+# The outcome: the window, and the share leaving for men and women (\departureShareMen)
+numbers <- add_number(numbers, "departureMin", departure_min, "int")
+numbers <- add_number(numbers, "departureMax", departure_max, "int")
+
+# Command names: iv + model + statistic + gender, e.g. \ivSecondCoefMen, \ivSecondSeMen,
+# \ivSecondPMen, \ivSecondLowMen, \ivSecondHighMen (95% confidence interval); \ivReducedCoefMen;
+# \ivOlsCoefMen. Plus \ivSecondTenMen: the implied effect of being listed 10 points later
+for (i in seq_len(nrow(second_stage))) {
+	r <- second_stage[i]
+	g <- gender_names[[r$gender]]
+	numbers <- add_number(numbers, paste0("departureShare", g), r$mean_outcome, "dec1")
+	numbers <- add_number(numbers, paste0("ivSecondCount", g), r$n, "n")
+
+	t_crit <- qt(0.975, r$iv_df)
+	numbers <- add_number(numbers, paste0("ivSecondCoef", g), format_coef(r$iv), "text")
+	numbers <- add_number(numbers, paste0("ivSecondSe", g), sprintf("%.3f", r$iv_se), "text")
+	numbers <- add_number(numbers, paste0("ivSecondP", g), format_p(r$iv_p), "text")
+	numbers <- add_number(numbers, paste0("ivSecondLow", g), format_coef(r$iv - t_crit * r$iv_se), "text")
+	numbers <- add_number(numbers, paste0("ivSecondHigh", g), format_coef(r$iv + t_crit * r$iv_se), "text")
+	numbers <- add_number(numbers, paste0("ivSecondTen", g), sub("^-", "\\\\ensuremath{-}", sprintf("%.1f", 10 * r$iv)), "text")
+
+	numbers <- add_number(numbers, paste0("ivReducedCoef", g), format_coef(r$reduced), "text")
+	numbers <- add_number(numbers, paste0("ivReducedSe", g), sprintf("%.3f", r$reduced_se), "text")
+	numbers <- add_number(numbers, paste0("ivReducedP", g), format_p(r$reduced_p), "text")
+
+	numbers <- add_number(numbers, paste0("ivOlsCoef", g), format_coef(r$ols), "text")
+	numbers <- add_number(numbers, paste0("ivOlsSe", g), sprintf("%.3f", r$ols_se), "text")
+	numbers <- add_number(numbers, paste0("ivOlsP", g), format_p(r$ols_p), "text")
+}
+
+save_numbers(numbers, "main_numbers", out_dir, overleaf_dir)

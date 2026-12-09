@@ -4,7 +4,9 @@
 ## Load at the top of a script with: source("helpers/table_settings.R")
 ##
 ## A table is a data.table with one row per statistic:
-##   panel = the panel the row belongs to (e.g. "Career")
+##   panel = the panel the row belongs to (e.g. "Career"); a name starting with "_" makes an
+##           unlabeled panel, set off by a rule instead of a header
+##           (e.g. "_coefficients", "_fit")
 ##   label = the row's label (e.g. "Career age, mean")
 ##   fmt   = how to print it: n (count), pct (share, printed as a percent), dec1, dec2, int,
 ##           text (printed as is)
@@ -63,6 +65,21 @@ format_number <- function(x, fmt) {
 	stop(paste("Unknown fmt:", fmt))
 }
 
+# Significance stars to paste after a coefficient in a table cell: * p < 0.10, ** p < 0.05,
+# *** p < 0.01 (in LaTeX superscript). Not used for numbers in the text.
+stars <- function(p) {
+	if (is.na(p) || p >= 0.10) {
+		return("")
+	}
+	if (p < 0.01) {
+		return("$^{***}$")
+	}
+	if (p < 0.05) {
+		return("$^{**}$")
+	}
+	return("$^{*}$")
+}
+
 # The whole table with every number printed as text
 format_table <- function(table) {
 	value_cols <- setdiff(names(table), c("panel", "label", "fmt"))
@@ -97,14 +114,19 @@ format_header <- function(text) {
 
 # Writes the table as a LaTeX tabular (needs \usepackage{booktabs}): panel names as
 # italic headers, rows indented under them. Columns named "Top | Sub" (e.g.
-# "1990-1999 | Women") get a two-level header: "Top" spans its subcolumns.
+# "1990-1999 | Women") get a two-level header: "Top" spans its subcolumns. A column named
+# " | Sub" has no top name.
 # Optional title: one more header row above everything, in italics, centered over all the
 # value columns (e.g. the dependent variable of a regression table).
 # Columns named "spacer" (or "spacer2", ...) are left blank, with no header and no rule:
 # a gap between groups of columns.
-# align: how the value columns are aligned, "r" (right, the default) or "c" (centered, e.g.
-# for regression tables). The label column is always left-aligned.
-write_latex_table <- function(table, file_path, title = NULL, align = "r") {
+# align: how the value columns are aligned, "c" (centered, the default, for every table in
+# the paper) or "r" (right). The label column is always left-aligned.
+# top_rules: with a two-level header, draw a rule under each top name (TRUE, the default) or
+# not (e.g. model names over column numbers).
+# column_numbers: add a row of column numbers, (1), (2), ..., under the column names.
+write_latex_table <- function(table, file_path, title = NULL, align = "c", top_rules = TRUE,
+	column_numbers = FALSE) {
 	printed <- format_table(table)
 	value_cols <- setdiff(names(printed), c("panel", "label"))
 	n_cols <- length(value_cols) + 1
@@ -116,7 +138,14 @@ write_latex_table <- function(table, file_path, title = NULL, align = "r") {
 	lines <- c(lines, "\\toprule")
 
 	if (!is.null(title)) {
-		lines <- c(lines, paste0(" & \\multicolumn{", length(value_cols), "}{c}{\\textit{", title, "}} \\\\"))
+		# Each line of the title in italics; a title with a line break ("\\\\" in R) is
+		# stacked, like a column header
+		title_lines <- strsplit(title, " \\\\ ", fixed = TRUE)[[1]]
+		title_text <- paste0("\\textit{", title_lines, "}", collapse = " \\\\ ")
+		if (length(title_lines) > 1) {
+			title_text <- paste0("\\shortstack{", title_text, "}")
+		}
+		lines <- c(lines, paste0(" & \\multicolumn{", length(value_cols), "}{c}{", title_text, "} \\\\"))
 		lines <- c(lines, paste0("\\cmidrule(lr){2-", n_cols, "}"))
 	}
 
@@ -131,25 +160,46 @@ write_latex_table <- function(table, file_path, title = NULL, align = "r") {
 		runs <- rle(tops)
 		run_ends <- cumsum(runs$lengths)
 		run_starts <- run_ends - runs$lengths + 1
-		run_is_spacer <- grepl("^spacer", runs$values)
+		# A column named " | Sub" has no top name: blank, with no rule, like a spacer
+		run_is_spacer <- grepl("^spacer", runs$values) | runs$values == ""
 		top_cells <- paste0("\\multicolumn{", runs$lengths, "}{c}{", escape_latex(runs$values), "}")
 		top_cells[run_is_spacer] <- ""
 		lines <- c(lines, paste0(" & ", paste(top_cells, collapse = " & "), " \\\\"))
-		rules <- paste0("\\cmidrule(lr){", run_starts + 1, "-", run_ends + 1, "}")
-		rules <- rules[!run_is_spacer]
-		lines <- c(lines, paste(rules, collapse = " "))
+		if (top_rules) {
+			rules <- paste0("\\cmidrule(lr){", run_starts + 1, "-", run_ends + 1, "}")
+			rules <- rules[!run_is_spacer]
+			lines <- c(lines, paste(rules, collapse = " "))
+		}
 		lines <- c(lines, paste0(" & ", paste(format_header(subs), collapse = " & "), " \\\\"))
 	} else {
 		lines <- c(lines, paste0(" & ", paste(format_header(value_cols), collapse = " & "), " \\\\"))
 	}
+	if (column_numbers) {
+		numbers <- paste0("(", cumsum(!is_spacer), ")")
+		numbers[is_spacer] <- ""
+		lines <- c(lines, paste0(" & ", paste(numbers, collapse = " & "), " \\\\"))
+	}
 	lines <- c(lines, "\\midrule")
 
-	for (p in unique(printed$panel)) {
-		lines <- c(lines, paste0("\\multicolumn{", n_cols, "}{l}{\\textit{", escape_latex(p), "}} \\\\"))
+	# Panels named with a leading "_" (e.g. "_coefficients") are unlabeled: no header and no
+	# indent, and a rule above them instead (except the first), as in a regression table
+	panels <- unique(printed$panel)
+	for (k in seq_along(panels)) {
+		p <- panels[k]
+		unlabeled <- startsWith(p, "_")
+		indent <- "\\quad "
+		if (unlabeled) {
+			indent <- ""
+			if (k > 1) {
+				lines <- c(lines, "\\midrule")
+			}
+		} else {
+			lines <- c(lines, paste0("\\multicolumn{", n_cols, "}{l}{\\textit{", escape_latex(p), "}} \\\\"))
+		}
 		panel_rows <- printed[panel == p]
 		for (i in seq_len(nrow(panel_rows))) {
 			cells <- unlist(panel_rows[i, ..value_cols])
-			lines <- c(lines, paste0("\\quad ", escape_latex(panel_rows$label[i]), " & ",
+			lines <- c(lines, paste0(indent, escape_latex(panel_rows$label[i]), " & ",
 				paste(cells, collapse = " & "), " \\\\"))
 		}
 	}
@@ -160,12 +210,14 @@ write_latex_table <- function(table, file_path, title = NULL, align = "r") {
 }
 
 # Saves the table as CSV (numbers printed) and LaTeX, to the output folder and to the
-# Overleaf folder if it exists. Optional title and align: see write_latex_table().
-save_table <- function(table, file_name, out_dir, overleaf_dir, title = NULL, align = "r") {
+# Overleaf folder if it exists. Optional title, align, top_rules and column_numbers: see
+# write_latex_table().
+save_table <- function(table, file_name, out_dir, overleaf_dir, title = NULL, align = "c", top_rules = TRUE,
+	column_numbers = FALSE) {
 	fwrite(format_table(table), paste0(out_dir, file_name, ".csv"))
-	write_latex_table(table, paste0(out_dir, file_name, ".tex"), title, align)
+	write_latex_table(table, paste0(out_dir, file_name, ".tex"), title, align, top_rules, column_numbers)
 	if (dir.exists(overleaf_dir)) {
-		write_latex_table(table, paste0(overleaf_dir, file_name, ".tex"), title, align)
+		write_latex_table(table, paste0(overleaf_dir, file_name, ".tex"), title, align, top_rules, column_numbers)
 	}
 }
 
